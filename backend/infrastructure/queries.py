@@ -41,6 +41,7 @@ def get_dim_accounts_query(accounts_table_id):
             account_name,
             bank,
             account_type,
+            COALESCE(NULLIF(TRIM(owner), ''), 'Joint') AS owner,
             active,
             enable_banking_uid,
             enable_banking_iban,
@@ -80,6 +81,7 @@ def get_accounts_with_latest_balances_query(accounts_table_id, tx_table_id):
             a.account_name,
             a.bank,
             a.account_type,
+            COALESCE(NULLIF(TRIM(a.owner), ''), 'Joint') AS owner,
             a.active,
             a.enable_banking_uid,
             a.enable_banking_iban,
@@ -339,6 +341,7 @@ def get_dashboard_transactions_query(tx_table_id, accounts_table_id):
             COALESCE(NULLIF(TRIM(t.label), ''), 'Unlabeled') AS label,
             t.account_id,
             COALESCE(a.account_name, t.account, t.account_id) AS account_name,
+            COALESCE(NULLIF(TRIM(a.owner), ''), 'Joint') AS owner,
             COALESCE(t.reimbursement.is_reimbursement, FALSE) AS is_reimbursement,
             COALESCE(t.reimbursement.has_reimbursement, FALSE) AS has_reimbursement,
             t.reimbursement.to_transaction_id AS to_transaction_id

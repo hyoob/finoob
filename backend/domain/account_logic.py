@@ -86,6 +86,7 @@ def transform_to_dataframe(raw_data, show_archived):
         row["balance"] = round(float(row.get("balance") or 0.0), 2)
         if not row.get("account_type"):
             row["account_type"] = "Savings" if "saving" in str(row.get("account_name", "")).lower() else "Cash"
+        row["owner"] = str(row.get("owner") or "").strip() or "Joint"
         ob_status, ob_expiry, ob_days = _compute_open_banking_columns(row)
         row["open_banking_status"] = ob_status
         row["consent_expiry"] = ob_expiry
@@ -95,6 +96,7 @@ def transform_to_dataframe(raw_data, show_archived):
     if not rows:
         return pd.DataFrame(columns=[
             "account_name",
+            "owner",
             "bank",
             "account_type",
             "balance",

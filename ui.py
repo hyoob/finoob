@@ -353,6 +353,7 @@ def get_accounts_table_config():
     """
     return {
         "account_name": st.column_config.TextColumn("Account Name", width="medium"),
+        "owner": st.column_config.TextColumn("Owner", width="small"),
         "bank": st.column_config.TextColumn("Bank", width="small"),
         "account_type": st.column_config.TextColumn("Type", width="small"),
         "balance": st.column_config.NumberColumn(
@@ -1018,6 +1019,12 @@ def get_accounts_editor_config():
             "Wealth Category",
             help="How this account is classified in Net Worth ('Cash' or 'Savings').",
             options=["Cash", "Savings"],
+            required=True,
+            width="small",
+        ),
+        "owner": st.column_config.TextColumn(
+            "Owner",
+            help="Person or household ownership for this account (e.g. 'Joint' or person name).",
             required=True,
             width="small",
         ),
@@ -1766,5 +1773,274 @@ def render_net_worth_projection_chart(proj_df):
     st.vega_lite_chart(spec=spec, use_container_width=True)
 
 
+def render_household_split_tab(split_data):
+    """Renders the dedicated Household & Owner Contribution Split tab on the Dashboard."""
+    if not split_data or split_data.get("owner_summary_df") is None or split_data["owner_summary_df"].empty:
+        st.info("No transaction data available for the selected period.")
+        return
 
+    summary_df = split_data["owner_summary_df"]
+    bucket_df = split_data["bucket_split_df"]
+    cat_df = split_data["category_split_df"]
+    monthly_owner_df = split_data["monthly_owner_df"]
+    months_cnt = split_data.get("months_count", 1)
+    owners = split_data.get("owners", summary_df["owner"].astype(str).tolist())
+    palette = ["#3b82f6", "#ec4899", "#10b981", "#f59e0b", "#8b5cf6"]
+    color_range = [palette[i % len(palette)] for i in range(len(owners))]
 
+    # 1. Per-Owner Headline KPI Cards
+    active_rows = [
+        r for _, r in summary_df.iterrows()
+        if r["total_income"] > 0 or r["total_spend"] > 0 or r["cash_and_savings"] > 0
+    ]
+    if active_rows:
+        cols = st.columns(len(active_rows) * 2)
+        for idx, r in enumerate(active_rows):
+            owner_name = str(r["owner"])
+            c_spend = cols[idx * 2]
+            c_fair = cols[idx * 2 + 1]
+
+            c_spend.metric(
+                f"{owner_name} Spend Share",
+                f"{r['spend_share_pct']:.1f}%",
+                delta=f"€{r['monthly_spend']:,.0f}/mo (Income: {r['income_share_pct']:.1f}%)",
+                delta_color="off",
+                help=f"Spend: €{r['monthly_spend']:,.0f}/mo (€{r['total_spend']:,.0f} total) | Income: €{r['monthly_income']:,.0f}/mo (€{r['total_income']:,.0f} total).",
+            )
+
+            prop_diff_mo = float(r["proportional_diff_monthly"])
+            c_fair.metric(
+                f"{owner_name} vs. Proportional",
+                f"{prop_diff_mo:+,.0f} €/mo",
+                delta=f"Savings: {r['savings_rate_pct']:.0f}% • Cash: €{r['cash_and_savings']:,.0f}",
+                delta_color="off",
+                help=(
+                    "Difference between actual monthly spend and an income-proportional share of household expenses. "
+                    "Positive (+) means paying more than their income share; negative (-) means paying less."
+                ),
+            )
+
+    st.divider()
+
+    # 2. Visual Comparison Charts
+    ch_col1, ch_col2 = st.columns([1.25, 1.0])
+    with ch_col1:
+        st.subheader("📊 Monthly Spend by Owner")
+        if monthly_owner_df is not None and not monthly_owner_df.empty:
+            m_work = monthly_owner_df.copy()
+            m_work["month_label"] = pd.to_datetime(m_work["month"] + "-01").dt.strftime("%b %Y")
+            m_work["month_sort"] = m_work["month"].str.replace("-", "").astype(int)
+            st.vega_lite_chart(
+                spec={
+                    "height": 320,
+                    "view": {"stroke": "transparent"},
+                    "data": {"values": m_work.to_dict("records")},
+                    "mark": {"type": "bar", "cornerRadiusEnd": 2},
+                    "encoding": {
+                        "x": {
+                            "field": "month_label",
+                            "type": "nominal",
+                            "sort": {"field": "month_sort", "op": "min", "order": "ascending"},
+                            "title": None,
+                            "axis": {"labelAngle": 0, "labelOverlap": "greedy"},
+                        },
+                        "xOffset": {"field": "owner", "type": "nominal"},
+                        "y": {
+                            "field": "spend",
+                            "type": "quantitative",
+                            "title": "Monthly Spend (€)",
+                            "axis": {"format": ",.0f"},
+                        },
+                        "color": {
+                            "field": "owner",
+                            "type": "nominal",
+                            "scale": {
+                                "domain": owners,
+                                "range": color_range,
+                            },
+                            "legend": {"orient": "top", "title": None},
+                        },
+                        "tooltip": [
+                            {"field": "month_label", "type": "nominal", "title": "Month"},
+                            {"field": "owner", "type": "nominal", "title": "Owner"},
+                            {"field": "spend", "type": "quantitative", "title": "Spend (€)", "format": ",.0f"},
+                            {"field": "income", "type": "quantitative", "title": "Income (€)", "format": ",.0f"},
+                            {"field": "profit", "type": "quantitative", "title": "Net Surplus (€)", "format": "+,.0f"},
+                        ],
+                    },
+                },
+                use_container_width=True,
+            )
+
+    with ch_col2:
+        st.subheader("⚖️ Share of Income, Spend & Cash (%)")
+        share_rows = []
+        for _, r in summary_df.iterrows():
+            if r["total_income"] == 0 and r["total_spend"] == 0 and r["cash_and_savings"] == 0:
+                continue
+            for metric_label, col_key, order_idx in [
+                ("1. Income Share %", "income_share_pct", 1),
+                ("2. Spend Share %", "spend_share_pct", 2),
+                ("3. Cash & Savings Share %", "cash_share_pct", 3),
+            ]:
+                share_rows.append(
+                    {
+                        "owner": str(r["owner"]),
+                        "metric": metric_label,
+                        "order": order_idx,
+                        "share_pct": float(r[col_key]),
+                    }
+                )
+        if share_rows:
+            st.vega_lite_chart(
+                spec={
+                    "height": 320,
+                    "view": {"stroke": "transparent"},
+                    "data": {"values": share_rows},
+                    "mark": {"type": "bar", "cornerRadiusEnd": 3},
+                    "encoding": {
+                        "x": {
+                            "field": "metric",
+                            "type": "nominal",
+                            "sort": {"field": "order", "op": "min", "order": "ascending"},
+                            "title": None,
+                            "axis": {"labelAngle": 0},
+                        },
+                        "xOffset": {"field": "owner", "type": "nominal"},
+                        "y": {
+                            "field": "share_pct",
+                            "type": "quantitative",
+                            "title": "Share of Household (%)",
+                            "scale": {"domain": [0, 100]},
+                        },
+                        "color": {
+                            "field": "owner",
+                            "type": "nominal",
+                            "scale": {
+                                "domain": owners,
+                                "range": color_range,
+                            },
+                            "legend": {"orient": "top", "title": None},
+                        },
+                        "tooltip": [
+                            {"field": "owner", "type": "nominal", "title": "Owner"},
+                            {"field": "metric", "type": "nominal", "title": "Metric"},
+                            {"field": "share_pct", "type": "quantitative", "title": "Share (%)", "format": ".1f"},
+                        ],
+                    },
+                },
+                use_container_width=True,
+            )
+
+    # 3. Full Owner Contribution & Fairness Scorecard Table
+    st.subheader(
+        f"📋 Household Contribution & Split Scorecard ({months_cnt} mo selected)",
+        help="Compares each person's income, direct expense contribution, personal savings rate, and variance against both an Income-Proportional split and a 50/50 split.",
+    )
+    st.dataframe(
+        summary_df,
+        use_container_width=True,
+        hide_index=True,
+        column_order=[
+            "owner",
+            "cash_and_savings",
+            "cash_share_pct",
+            "monthly_income",
+            "income_share_pct",
+            "monthly_spend",
+            "spend_share_pct",
+            "share_delta_pct",
+            "proportional_diff_monthly",
+            "equal_diff_monthly",
+            "monthly_profit",
+            "savings_rate_pct",
+        ],
+        column_config={
+            "owner": st.column_config.TextColumn("Owner", width="small"),
+            "cash_and_savings": st.column_config.NumberColumn("Cash & Savings", format="euro", step=1, width="small"),
+            "cash_share_pct": st.column_config.NumberColumn("Cash %", format="%.1f%%", width="small"),
+            "monthly_income": st.column_config.NumberColumn("Avg Income/mo", format="euro", step=1, width="small"),
+            "income_share_pct": st.column_config.NumberColumn("Income %", format="%.1f%%", width="small"),
+            "monthly_spend": st.column_config.NumberColumn("Avg Spend/mo", format="euro", step=1, width="small"),
+            "spend_share_pct": st.column_config.NumberColumn("Spend %", format="%.1f%%", width="small"),
+            "share_delta_pct": st.column_config.NumberColumn(
+                "Spend - Income %",
+                format="%+.1f pp",
+                help="Percentage points difference between share of household expenses paid and share of household income earned.",
+                width="small",
+            ),
+            "proportional_diff_monthly": st.column_config.NumberColumn(
+                "vs Proportional (€/mo)",
+                format="%+.0f €",
+                help="Actual monthly spend minus income-proportional target spend (+ means over-contributing relative to income share).",
+                width="small",
+            ),
+            "equal_diff_monthly": st.column_config.NumberColumn(
+                "vs 50/50 Split (€/mo)",
+                format="%+.0f €",
+                help="Actual monthly spend minus an equal 50/50 split of household expenses.",
+                width="small",
+            ),
+            "monthly_profit": st.column_config.NumberColumn("Net Surplus/mo", format="euro", step=1, width="small"),
+            "savings_rate_pct": st.column_config.NumberColumn("Savings Rate", format="%.1f%%", width="small"),
+        },
+    )
+
+    st.divider()
+
+    # 4. Spend Bucket & Category Payer Breakdown
+    b_col, c_col = st.columns([1.0, 1.35])
+    with b_col:
+        st.subheader("🪣 Spend Buckets by Owner")
+        if bucket_df is not None and not bucket_df.empty:
+            b_cols_order = ["spend_bucket"]
+            b_col_cfg = {"spend_bucket": st.column_config.TextColumn("Bucket", width="medium")}
+            for o in owners:
+                sp_col = f"{o}_spend"
+                sh_col = f"{o}_share_pct"
+                if sp_col in bucket_df.columns and (o != "Joint" or bucket_df[sp_col].sum() > 0):
+                    b_cols_order.extend([sp_col, sh_col])
+                    b_col_cfg[sp_col] = st.column_config.NumberColumn(f"{o} (€)", format="euro", step=1, width="small")
+                    b_col_cfg[sh_col] = st.column_config.NumberColumn(f"{o} %", format="%.1f%%", width="small")
+            b_cols_order.extend(["total_spend", "monthly_avg"])
+            b_col_cfg["total_spend"] = st.column_config.NumberColumn("Total (€)", format="euro", step=1, width="small")
+            b_col_cfg["monthly_avg"] = st.column_config.NumberColumn("Avg/mo", format="euro", step=1, width="small")
+            st.dataframe(
+                bucket_df[b_cols_order],
+                use_container_width=True,
+                hide_index=True,
+                column_config=b_col_cfg,
+            )
+
+    with c_col:
+        st.subheader("🏷️ Category Split by Owner")
+        if cat_df is not None and not cat_df.empty:
+            c_cols_order = ["category", "spend_bucket"]
+            c_col_cfg = {
+                "category": st.column_config.TextColumn("Category", width="medium"),
+                "spend_bucket": st.column_config.TextColumn("Bucket", width="small"),
+            }
+            active_cat_owners = [
+                o for o in owners
+                if f"{o}_spend" in cat_df.columns and (o != "Joint" or cat_df[f"{o}_spend"].sum() > 0)
+            ]
+            for o in active_cat_owners:
+                sp_col = f"{o}_spend"
+                c_cols_order.append(sp_col)
+                c_col_cfg[sp_col] = st.column_config.NumberColumn(f"{o} (€)", format="euro", step=1, width="small")
+            c_cols_order.extend(["total_spend", "monthly_avg"])
+            c_col_cfg["total_spend"] = st.column_config.NumberColumn("Total (€)", format="euro", step=1, width="small")
+            c_col_cfg["monthly_avg"] = st.column_config.NumberColumn("Avg/mo", format="euro", step=1, width="small")
+            for o in active_cat_owners:
+                sh_col = f"{o}_share_pct"
+                c_cols_order.append(sh_col)
+                c_col_cfg[sh_col] = st.column_config.ProgressColumn(
+                    f"{o} Share", format="%.0f%%", min_value=0.0, max_value=100.0, width="small"
+                )
+            st.dataframe(
+                cat_df[c_cols_order],
+                use_container_width=True,
+                hide_index=True,
+                height=min(520, 38 * (len(cat_df) + 1) + 12),
+                column_config=c_col_cfg,
+            )

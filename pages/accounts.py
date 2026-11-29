@@ -33,17 +33,53 @@ tab_overview, tab_manage = st.tabs([
 # TAB 1: ACCOUNTS OVERVIEW & SYNC AUDIT
 # =====================================================================
 with tab_overview:
-    show_archived = st.toggle("Show Archived Accounts", value=False)
-    df = accounts_service.get_accounts_dataframe(show_archived=show_archived)
+    f_col1, f_col2 = st.columns([1.5, 2.5])
+    with f_col1:
+        show_archived = st.toggle("Show Archived Accounts", value=False)
+    full_df = accounts_service.get_accounts_dataframe(show_archived=show_archived)
+    owner_options = ["All"] + sorted(
+        full_df["owner"].dropna().astype(str).unique().tolist()
+        if not full_df.empty and "owner" in full_df.columns
+        else ["Joint"]
+    )
+    with f_col2:
+        selected_owner = st.segmented_control(
+            "Filter by Owner",
+            options=owner_options,
+            default="All",
+            key="accounts_owner_filter",
+        ) or "All"
+
+    df = (
+        full_df[full_df["owner"] == selected_owner].copy()
+        if selected_owner != "All" and "owner" in full_df.columns
+        else full_df.copy()
+    )
 
     total_balance = accounts_service.calculate_total_balance(df)
     cash_total = float(df[df["account_type"] == "Cash"]["balance"].sum()) if not df.empty and "account_type" in df.columns else 0.0
     savings_total = float(df[df["account_type"] == "Savings"]["balance"].sum()) if not df.empty and "account_type" in df.columns else 0.0
+    owner_totals = (
+        full_df.groupby("owner")["balance"].sum().sort_values(ascending=False)
+        if not full_df.empty and "owner" in full_df.columns
+        else None
+    )
+    if owner_totals is not None and not owner_totals.empty:
+        o_labels = " / ".join(str(o) for o in owner_totals.index[:3])
+        o_vals = " / ".join(f"€{float(v):,.0f}" for v in owner_totals.values[:3])
+    else:
+        o_labels = "Owner"
+        o_vals = "€0"
 
-    k1, k2, k3 = st.columns(3)
+    k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total Cash & Savings", f"€{total_balance:,.2f}")
     k2.metric("Checking / Cash Accounts", f"€{cash_total:,.2f}")
     k3.metric("Savings Accounts", f"€{savings_total:,.2f}")
+    k4.metric(
+        f"By Owner ({o_labels})",
+        o_vals,
+        help="Total Cash & Savings grouped by account owner.",
+    )
 
     st.divider()
 
@@ -71,6 +107,7 @@ with tab_overview:
         hide_index=True,
         column_order=[
             "account_name",
+            "owner",
             "bank",
             "account_type",
             "balance",

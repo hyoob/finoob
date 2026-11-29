@@ -7,14 +7,14 @@ from backend.domain import dashboard_logic
 from backend.services import dashboard_service
 
 
-if "_dashboard_modules_reloaded_v5" not in st.session_state:
+if "_dashboard_modules_reloaded_v8" not in st.session_state:
     importlib.reload(config)
     importlib.reload(dashboard_logic)
     importlib.reload(dashboard_service)
     importlib.reload(ui)
     st.cache_data.clear()
     st.session_state.pop("dashboard_analytics_bundle", None)
-    st.session_state["_dashboard_modules_reloaded_v5"] = True
+    st.session_state["_dashboard_modules_reloaded_v8"] = True
 
 ui.init_page("Dashboard")
 
@@ -381,7 +381,7 @@ raw_monthly_df = bundle["monthly_df"]
 yearly_rows = bundle["yearly_rows"]
 nw_breakdown_df = bundle["nw_breakdown_df"]
 nw_sources_df = bundle["nw_sources_df"]
-tx_df = bundle["tx_df"]
+all_tx_df = bundle["tx_df"]
 accounts_df = bundle["accounts_df"]
 stocks_df = bundle["stocks_df"]
 mortgage_schedule_df = bundle["mortgage_schedule_df"]
@@ -391,13 +391,23 @@ if raw_monthly_df.empty:
     st.stop()
 
 # --- Global Top Controls Bar ---
-ctrl_col1, ctrl_col2, ctrl_col3, ctrl_col4 = st.columns([1.35, 1.5, 1.3, 1.25])
+ctrl_col1, ctrl_col2, ctrl_col3, ctrl_col4, ctrl_col5 = st.columns([1.25, 1.35, 1.15, 1.0, 1.15])
 
 available_months = raw_monthly_df["month"].dropna().astype(str).unique().tolist()
 available_years = sorted(raw_monthly_df["year"].dropna().unique().tolist(), reverse=True)
 current_ym = pd.Timestamp.now().strftime("%Y-%m")
 closed_month_options = [m for m in available_months if m < current_ym]
 default_single_month = closed_month_options[:1] if closed_month_options else available_months[:1]
+
+owner_choices = ["All"]
+if not all_tx_df.empty and "owner" in all_tx_df.columns:
+    present_o = set(all_tx_df["owner"].dropna().astype(str).unique().tolist())
+    if not accounts_df.empty and "owner" in accounts_df.columns:
+        present_o |= set(accounts_df["owner"].dropna().astype(str).unique().tolist())
+    indiv_o = sorted([o for o in present_o if o and o != "Joint"])
+    owner_choices.extend(indiv_o)
+    if "Joint" in present_o:
+        owner_choices.append("Joint")
 
 with ctrl_col1:
     period_preset = st.selectbox(
@@ -437,6 +447,16 @@ with ctrl_col3:
     )
 
 with ctrl_col4:
+    selected_owner = st.selectbox(
+        "Account Owner",
+        options=owner_choices,
+        format_func=lambda o: "All (Household)" if o == "All" else o,
+        index=0,
+        help="Filter cash-flow, spending, and income tabs by bank account owner.",
+        key="dash_owner_filter",
+    )
+
+with ctrl_col5:
     st.write("")
     exclude_capital = st.toggle(
         "Exclude Capital & Lending",
@@ -446,8 +466,14 @@ with ctrl_col4:
     )
 
 # --- Apply Global Filters ---
+tx_df = (
+    all_tx_df[all_tx_df["owner"] == selected_owner].copy()
+    if selected_owner != "All" and not all_tx_df.empty and "owner" in all_tx_df.columns
+    else all_tx_df
+)
+
 monthly_df = dashboard_logic.compute_adjusted_monthly_stats(
-    raw_monthly_df, tx_df, exclude_capital_lending=exclude_capital
+    raw_monthly_df, tx_df, exclude_capital_lending=exclude_capital, owner_filter=selected_owner
 )
 
 filtered_df = monthly_df.copy()
@@ -484,14 +510,16 @@ pulse_metrics = dashboard_logic.calculate_executive_pulse_metrics(
     tx_df,
     accounts_df=accounts_df,
     stocks_df=stocks_df,
+    owner_filter=selected_owner,
 )
 
-# --- 5 Analytical Pillar Tabs ---
-tab_pulse, tab_spend, tab_income, tab_wealth, tab_future = st.tabs(
+# --- 6 Analytical Pillar Tabs ---
+tab_pulse, tab_spend, tab_income, tab_split, tab_wealth, tab_future = st.tabs(
     [
         "🏠 Executive Pulse",
         "💸 Spending & Categories",
         "💰 Income & Cash Flow",
+        "👥 Household Split",
         "🏛️ Net Worth & Balance Sheet",
         "🔮 Future & Projections",
     ]
@@ -689,7 +717,7 @@ with tab_income:
         tx_df, shown_months=shown_months, exclude_capital_lending=exclude_capital
     )
     yearly_df = dashboard_logic.prepare_yearly_scorecard_df(
-        yearly_rows, tx_df=tx_df, exclude_capital_lending=exclude_capital
+        yearly_rows, tx_df=tx_df, exclude_capital_lending=exclude_capital, owner_filter=selected_owner
     )
 
     st.subheader("⚖️ Monthly Income vs. Spend & Net Cash Flow")
@@ -741,7 +769,21 @@ with tab_income:
 
 
 # ==============================================================================
-# TAB 4: NET WORTH, LIQUIDITY & BALANCE SHEET ("How is our wealth structured?")
+# TAB 4: HOUSEHOLD & OWNER CONTRIBUTION SPLIT ("Who contributes how much?")
+# ==============================================================================
+with tab_split:
+    split_data = dashboard_logic.build_household_split_analytics(
+        tx_df=all_tx_df,
+        accounts_df=accounts_df,
+        nw_sources_df=nw_sources_df,
+        shown_months=shown_months,
+        exclude_capital_lending=exclude_capital,
+    )
+    ui.render_household_split_tab(split_data)
+
+
+# ==============================================================================
+# TAB 5: NET WORTH, LIQUIDITY & BALANCE SHEET ("How is our wealth structured?")
 # ==============================================================================
 with tab_wealth:
     bs_health = dashboard_logic.calculate_balance_sheet_health(nw_sources_df)

@@ -246,6 +246,7 @@ def prepare_dashboard_transactions_df(rows, bucket_map=None):
         "is_capital_expense",
         "account_id",
         "account_name",
+        "owner",
         "is_reimbursement",
         "has_reimbursement",
         "to_transaction_id",
@@ -293,6 +294,9 @@ def prepare_dashboard_transactions_df(rows, bucket_map=None):
 
     df["account_id"] = df["account_id"].fillna("").astype(str)
     df["account_name"] = df["account_name"].fillna(df["account_id"]).astype(str)
+    if "owner" not in df.columns:
+        df["owner"] = "Joint"
+    df["owner"] = df["owner"].fillna("Joint").astype(str).str.strip().replace({"": "Joint", "None": "Joint", "nan": "Joint"})
     df["is_reimbursement"] = df.get("is_reimbursement", False).fillna(False).astype(bool)
     df["has_reimbursement"] = df.get("has_reimbursement", False).fillna(False).astype(bool)
     if "to_transaction_id" not in df.columns:
@@ -301,16 +305,33 @@ def prepare_dashboard_transactions_df(rows, bucket_map=None):
     return df[cols].sort_values(["date", "transaction_number"], ascending=[False, False]).reset_index(drop=True)
 
 
-def compute_adjusted_monthly_stats(monthly_df, tx_df, exclude_capital_lending=True):
+def compute_adjusted_monthly_stats(monthly_df, tx_df, exclude_capital_lending=True, owner_filter="All"):
     """
     Enriches `monthly_df` with `core_expenses`, `capital_outflows`, `gross_expenses`,
     and updates `expenses`, `profit`, and `savings_rate` when `exclude_capital_lending=True`.
+    When `owner_filter != 'All'`, recomputes monthly `income` and `gross_expenses` from `tx_df`.
     """
     if monthly_df is None or monthly_df.empty:
         return monthly_df
 
     work = monthly_df.copy()
-    work["gross_expenses"] = work["expenses"].fillna(0.0)
+
+    if owner_filter and owner_filter != "All":
+        if tx_df is not None and not tx_df.empty:
+            non_int = tx_df[~tx_df["is_internal"]]
+            by_m = (
+                non_int.groupby("month", as_index=False)
+                .agg(owner_inc=("credit", "sum"), owner_exp=("debit", "sum"))
+            )
+            work = work.merge(by_m, on="month", how="left")
+            work["income"] = work["owner_inc"].fillna(0.0).round(0)
+            work["gross_expenses"] = work["owner_exp"].fillna(0.0).round(0)
+            work = work.drop(columns=["owner_inc", "owner_exp"])
+        else:
+            work["income"] = 0.0
+            work["gross_expenses"] = 0.0
+    else:
+        work["gross_expenses"] = work["expenses"].fillna(0.0)
 
     if tx_df is not None and not tx_df.empty:
         cap_by_month = (
@@ -325,15 +346,13 @@ def compute_adjusted_monthly_stats(monthly_df, tx_df, exclude_capital_lending=Tr
         work["capital_outflows"] = 0.0
 
     work["core_expenses"] = (work["gross_expenses"] - work["capital_outflows"]).clip(lower=0.0).round(0)
-
-    if exclude_capital_lending:
-        work["expenses"] = work["core_expenses"]
-        work["profit"] = (work["income"].fillna(0.0) - work["expenses"]).round(0)
-        work["savings_rate"] = np.where(
-            work["income"] > 0,
-            (work["profit"] / work["income"] * 100.0).round(0),
-            np.nan,
-        )
+    work["expenses"] = work["core_expenses"] if exclude_capital_lending else work["gross_expenses"]
+    work["profit"] = (work["income"].fillna(0.0) - work["expenses"]).round(0)
+    work["savings_rate"] = np.where(
+        work["income"] > 0,
+        (work["profit"] / work["income"] * 100.0).round(0),
+        np.nan,
+    )
 
     return work
 
@@ -348,6 +367,7 @@ def calculate_executive_pulse_metrics(
     tx_df,
     accounts_df=None,
     stocks_df=None,
+    owner_filter="All",
 ):
     """
     Computes comprehensive current & recent pulse metrics:
@@ -390,8 +410,32 @@ def calculate_executive_pulse_metrics(
             nw_yoy = total_nw - yoy_prev
             nw_yoy_pct = (nw_yoy / yoy_prev * 100.0) if yoy_prev > 0 else None
 
+    if (
+        owner_filter
+        and owner_filter != "All"
+        and nw_sources_df is not None
+        and not nw_sources_df.empty
+        and accounts_df is not None
+        and not accounts_df.empty
+    ):
+        owner_acc_names = set(
+            accounts_df[accounts_df.get("owner", "Joint").fillna("Joint") == owner_filter]["account_name"]
+            .dropna()
+            .astype(str)
+            .tolist()
+        )
+        latest_m = str(nw_sources_df["month"].max())
+        owner_src = nw_sources_df[
+            (nw_sources_df["month"] == latest_m)
+            & (nw_sources_df["wealth_category"].isin(["Cash", "Savings"]))
+            & (nw_sources_df["wealth_source"].isin(owner_acc_names))
+        ]
+        cash_and_savings = float(owner_src["closing_balance"].sum()) if not owner_src.empty else 0.0
+
     # 2. Core Monthly Burn & Runway (based on closed months)
-    core_monthly_df = compute_adjusted_monthly_stats(monthly_df, tx_df, exclude_capital_lending=True)
+    core_monthly_df = compute_adjusted_monthly_stats(
+        monthly_df, tx_df, exclude_capital_lending=True, owner_filter=owner_filter
+    )
     today_dt = pd.Timestamp.now()
     current_ym = today_dt.strftime("%Y-%m")
 
@@ -871,10 +915,11 @@ def build_cash_flow_allocation_summary(tx_df, shown_months=None, exclude_capital
     return df
 
 
-def prepare_yearly_scorecard_df(yearly_rows, tx_df=None, exclude_capital_lending=True):
+def prepare_yearly_scorecard_df(yearly_rows, tx_df=None, exclude_capital_lending=True, owner_filter="All"):
     """
     Prepares the Annual Financial Scorecard from `reporting.view_yearly_finance`,
     enriched with Core vs. Capital/Lending expense separation.
+    When `owner_filter != 'All'`, recomputes yearly income & expenses directly from `tx_df`.
     """
     if not yearly_rows:
         return pd.DataFrame()
@@ -908,6 +953,17 @@ def prepare_yearly_scorecard_df(yearly_rows, tx_df=None, exclude_capital_lending
     )
 
     if tx_df is not None and not tx_df.empty:
+        if owner_filter and owner_filter != "All":
+            non_int_yr = (
+                tx_df[~tx_df["is_internal"]]
+                .groupby("year", as_index=False)
+                .agg(owner_inc=("credit", "sum"), owner_exp=("debit", "sum"))
+            )
+            df = df.merge(non_int_yr, on="year", how="left")
+            df["income"] = df["owner_inc"].fillna(0.0)
+            df["gross_expenses"] = df["owner_exp"].fillna(0.0)
+            df = df.drop(columns=["owner_inc", "owner_exp"])
+
         cap_by_year = (
             tx_df[(~tx_df["is_internal"]) & (tx_df["is_capital_expense"]) & (tx_df["debit"] > 0)]
             .groupby("year", as_index=False)["debit"]
@@ -923,7 +979,13 @@ def prepare_yearly_scorecard_df(yearly_rows, tx_df=None, exclude_capital_lending
         df = df.merge(cap_by_year, on="year", how="left").merge(months_by_year, on="year", how="left")
         df["capital_outflows"] = df["capital_outflows"].fillna(0.0)
         df["active_months"] = df["active_months"].fillna(12).clip(lower=1)
+        if owner_filter and owner_filter != "All":
+            df["avg_monthly_income"] = (df["income"] / df["active_months"]).round(0)
     else:
+        if owner_filter and owner_filter != "All":
+            df["income"] = 0.0
+            df["gross_expenses"] = 0.0
+            df["avg_monthly_income"] = 0.0
         df["capital_outflows"] = 0.0
         df["active_months"] = 12
 
@@ -1371,3 +1433,226 @@ def build_net_worth_projection_df(
 
     proj_df = pd.DataFrame(rows)
     return proj_df, milestones
+
+
+# ==============================================================================
+# PILLAR 6: HOUSEHOLD & OWNER CONTRIBUTION SPLIT (BANK ACCOUNTS)
+# ==============================================================================
+def build_household_split_analytics(
+    tx_df,
+    accounts_df=None,
+    nw_sources_df=None,
+    shown_months=None,
+    exclude_capital_lending=True,
+):
+    """
+    Computes side-by-side owner contribution, income vs. expense share, proportionality benchmarks,
+    bucket/category payer matrices, and monthly trends dynamically across all bank account owners.
+    """
+    empty_res = {
+        "months_count": 0,
+        "owners": [],
+        "household_income": 0.0,
+        "household_spend": 0.0,
+        "household_profit": 0.0,
+        "household_cash": 0.0,
+        "owner_summary_df": pd.DataFrame(),
+        "bucket_split_df": pd.DataFrame(),
+        "category_split_df": pd.DataFrame(),
+        "monthly_owner_df": pd.DataFrame(),
+    }
+    if tx_df is None or tx_df.empty:
+        return empty_res
+
+    work = tx_df[~tx_df["is_internal"]].copy()
+    if shown_months:
+        work = work[work["month"].isin(shown_months)]
+    if work.empty:
+        return empty_res
+
+    work["owner"] = (
+        work.get("owner", pd.Series(["Joint"] * len(work), index=work.index))
+        .fillna("Joint")
+        .astype(str)
+        .str.strip()
+        .replace({"": "Joint", "None": "Joint", "nan": "Joint"})
+    )
+
+    months_cnt = max(1, len(shown_months) if shown_months else work["month"].nunique())
+
+    # Map current Cash & Savings balance per owner from nw_sources_df + accounts_df
+    cash_by_owner = {}
+    if (
+        nw_sources_df is not None
+        and not nw_sources_df.empty
+        and accounts_df is not None
+        and not accounts_df.empty
+    ):
+        acc_owner_map = {}
+        for _, arow in accounts_df.iterrows():
+            aname = str(arow.get("account_name") or "").strip()
+            aowner = str(arow.get("owner") or "Joint").strip() or "Joint"
+            if aname:
+                acc_owner_map[aname] = aowner
+
+        latest_m = str(nw_sources_df["month"].max())
+        latest_cash = nw_sources_df[
+            (nw_sources_df["month"] == latest_m)
+            & (nw_sources_df["wealth_category"].isin(["Cash", "Savings"]))
+        ].copy()
+        if not latest_cash.empty:
+            latest_cash["owner"] = latest_cash["wealth_source"].map(lambda s: acc_owner_map.get(str(s), "Joint"))
+            cash_by_owner = latest_cash.groupby("owner")["closing_balance"].sum().to_dict()
+
+    exp_work = work[work["debit"] > 0].copy()
+    if exclude_capital_lending:
+        exp_work = exp_work[~exp_work["is_capital_expense"]]
+
+    inc_by_owner = work[work["credit"] > 0].groupby("owner")["credit"].sum().to_dict()
+    spend_by_owner = exp_work.groupby("owner")["debit"].sum().to_dict()
+
+    # Determine active owners dynamically (individuals sorted by total volume descending, 'Joint' last if present)
+    present_owners = set(work["owner"].unique().tolist()) | set(cash_by_owner.keys())
+    if accounts_df is not None and not accounts_df.empty and "owner" in accounts_df.columns:
+        present_owners |= {
+            str(o).strip()
+            for o in accounts_df["owner"].dropna().unique().tolist()
+            if str(o).strip()
+        }
+    indiv_sorted = sorted(
+        [o for o in present_owners if o != "Joint"],
+        key=lambda o: (spend_by_owner.get(o, 0.0) + inc_by_owner.get(o, 0.0) + cash_by_owner.get(o, 0.0)),
+        reverse=True,
+    )
+    ordered_owners = indiv_sorted + (["Joint"] if "Joint" in present_owners else [])
+
+    household_income = float(sum(inc_by_owner.values()))
+    household_spend = float(sum(spend_by_owner.values()))
+    household_profit = household_income - household_spend
+    household_cash = float(sum(cash_by_owner.values()))
+
+    indiv_owners = [o for o in ordered_owners if o != "Joint"]
+    num_indiv = max(1, len(indiv_owners))
+
+    summary_rows = []
+    for o in ordered_owners:
+        o_inc = float(inc_by_owner.get(o, 0.0))
+        o_spend = float(spend_by_owner.get(o, 0.0))
+        o_prof = o_inc - o_spend
+        o_cash = float(cash_by_owner.get(o, 0.0))
+
+        inc_share = (o_inc / household_income * 100.0) if household_income > 0 else 0.0
+        spend_share = (o_spend / household_spend * 100.0) if household_spend > 0 else 0.0
+        cash_share = (o_cash / household_cash * 100.0) if household_cash > 0 else 0.0
+        sav_rate = (o_prof / o_inc * 100.0) if o_inc > 0 else 0.0
+        burden_pct = (o_spend / o_inc * 100.0) if o_inc > 0 else 0.0
+
+        prop_target = household_spend * (inc_share / 100.0)
+        prop_diff = o_spend - prop_target
+        eq_target = (household_spend / num_indiv) if o != "Joint" else 0.0
+        eq_diff = (o_spend - eq_target) if o != "Joint" else 0.0
+
+        summary_rows.append(
+            {
+                "owner": o,
+                "cash_and_savings": round(o_cash),
+                "cash_share_pct": round(cash_share, 1),
+                "total_income": round(o_inc),
+                "monthly_income": round(o_inc / months_cnt),
+                "income_share_pct": round(inc_share, 1),
+                "total_spend": round(o_spend),
+                "monthly_spend": round(o_spend / months_cnt),
+                "spend_share_pct": round(spend_share, 1),
+                "share_delta_pct": round(spend_share - inc_share, 1),
+                "net_profit": round(o_prof),
+                "monthly_profit": round(o_prof / months_cnt),
+                "savings_rate_pct": round(sav_rate, 1),
+                "expense_burden_pct": round(burden_pct, 1),
+                "proportional_target_spend": round(prop_target),
+                "proportional_diff_eur": round(prop_diff),
+                "proportional_diff_monthly": round(prop_diff / months_cnt),
+                "equal_diff_monthly": round(eq_diff / months_cnt),
+            }
+        )
+    owner_summary_df = pd.DataFrame(summary_rows)
+
+    # 2. Spend Bucket x Owner Breakdown (dynamic columns per owner)
+    buckets = (
+        [SPEND_BUCKET_FIXED, SPEND_BUCKET_DISCRETIONARY, SPEND_BUCKET_GIVING]
+        if exclude_capital_lending
+        else SPEND_BUCKET_ORDER
+    )
+    bucket_rows = []
+    for b in buckets:
+        b_sub = exp_work[exp_work["spend_bucket"] == b]
+        b_tot = float(b_sub["debit"].sum())
+        if b_tot <= 0 and b == SPEND_BUCKET_CAPITAL:
+            continue
+        b_by_o = b_sub.groupby("owner")["debit"].sum().to_dict()
+        row_dict = {"spend_bucket": b}
+        for o in ordered_owners:
+            o_val = float(b_by_o.get(o, 0.0))
+            row_dict[f"{o}_spend"] = round(o_val)
+            row_dict[f"{o}_share_pct"] = round(o_val / b_tot * 100.0, 1) if b_tot > 0 else 0.0
+        row_dict["total_spend"] = round(b_tot)
+        row_dict["monthly_avg"] = round(b_tot / months_cnt)
+        bucket_rows.append(row_dict)
+    bucket_split_df = pd.DataFrame(bucket_rows)
+
+    # 3. Category x Owner Breakdown (dynamic columns per owner)
+    cat_rows = []
+    if not exp_work.empty:
+        for (cat, sbucket), grp in exp_work.groupby(["category", "spend_bucket"]):
+            c_tot = float(grp["debit"].sum())
+            if c_tot <= 0:
+                continue
+            c_by_o = grp.groupby("owner")["debit"].sum().to_dict()
+            row_dict = {
+                "category": str(cat),
+                "spend_bucket": str(sbucket),
+            }
+            for o in ordered_owners:
+                o_val = float(c_by_o.get(o, 0.0))
+                row_dict[f"{o}_spend"] = round(o_val)
+                row_dict[f"{o}_share_pct"] = round(o_val / c_tot * 100.0, 1) if c_tot > 0 else 0.0
+            row_dict["total_spend"] = round(c_tot)
+            row_dict["monthly_avg"] = round(c_tot / months_cnt)
+            cat_rows.append(row_dict)
+    category_split_df = (
+        pd.DataFrame(cat_rows).sort_values("total_spend", ascending=False).reset_index(drop=True)
+        if cat_rows
+        else pd.DataFrame()
+    )
+
+    # 4. Monthly Owner Time-Series (for Monthly Spend & Income by Owner charts)
+    all_m = sorted(work["month"].unique().tolist())
+    inc_m_o = work[work["credit"] > 0].groupby(["month", "owner"])["credit"].sum().to_dict()
+    exp_m_o = exp_work.groupby(["month", "owner"])["debit"].sum().to_dict()
+    m_rows = []
+    for m in all_m:
+        for o in ordered_owners:
+            inc_val = float(inc_m_o.get((m, o), 0.0))
+            exp_val = float(exp_m_o.get((m, o), 0.0))
+            m_rows.append(
+                {
+                    "month": m,
+                    "owner": o,
+                    "income": round(inc_val),
+                    "spend": round(exp_val),
+                    "profit": round(inc_val - exp_val),
+                }
+            )
+    monthly_owner_df = pd.DataFrame(m_rows)
+
+    return {
+        "months_count": months_cnt,
+        "owners": ordered_owners,
+        "household_income": round(household_income),
+        "household_spend": round(household_spend),
+        "household_profit": round(household_profit),
+        "household_cash": round(household_cash),
+        "owner_summary_df": owner_summary_df,
+        "bucket_split_df": bucket_split_df,
+        "category_split_df": category_split_df,
+        "monthly_owner_df": monthly_owner_df,
+    }

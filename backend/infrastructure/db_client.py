@@ -270,6 +270,38 @@ def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
                 pass
 
 
+_SCHEMA_MIGRATED = False
+
+
+def _ensure_schema_migrations():
+    """Ensures `accounts.dim_accounts` in both PROD and DEV DuckDB files includes the `owner` column."""
+    global _SCHEMA_MIGRATED
+    if _SCHEMA_MIGRATED:
+        return
+    with _DB_LOCK:
+        for db_p in (config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH):
+            if not os.path.exists(db_p):
+                continue
+            try:
+                con = duckdb.connect(db_p)
+                try:
+                    cols = [r[0] for r in con.execute("DESCRIBE accounts.dim_accounts").fetchall()]
+                    if "owner" not in cols:
+                        con.execute("ALTER TABLE accounts.dim_accounts ADD COLUMN owner VARCHAR")
+                    con.execute(
+                        """
+                        UPDATE accounts.dim_accounts
+                        SET owner = 'Joint'
+                        WHERE owner IS NULL OR TRIM(owner) = ''
+                        """
+                    )
+                finally:
+                    con.close()
+            except Exception as e:
+                print(f"[DuckDB Schema Migration] Warning on {db_p}: {e}")
+    _SCHEMA_MIGRATED = True
+
+
 def _ensure_db_files():
     """Ensures `data/finoob.duckdb` and `data/finoob_dev.duckdb` exist, restoring from GCS if needed."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
@@ -277,6 +309,7 @@ def _ensure_db_files():
         restore_prod_db_from_gcs(also_reset_dev=True)
     if os.path.exists(config.DUCKDB_PROD_PATH) and not os.path.exists(config.DUCKDB_DEV_PATH):
         shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
+    _ensure_schema_migrations()
 
 
 def _normalize_sql_for_duckdb(query: str) -> str:
@@ -870,6 +903,7 @@ def save_dim_accounts_table(table_id: str, accounts_df: pd.DataFrame) -> tuple[b
         "account_name",
         "bank",
         "account_type",
+        "owner",
         "active",
         "enable_banking_uid",
         "enable_banking_iban",
@@ -887,6 +921,13 @@ def save_dim_accounts_table(table_id: str, accounts_df: pd.DataFrame) -> tuple[b
     df_to_load["account_name"] = df_to_load["account_name"].fillna("").astype(str).str.strip()
     df_to_load["bank"] = df_to_load["bank"].fillna("other").astype(str).str.strip().str.lower()
     df_to_load["account_type"] = df_to_load["account_type"].fillna("Cash").astype(str).str.strip()
+    df_to_load["owner"] = (
+        df_to_load["owner"]
+        .fillna("Joint")
+        .astype(str)
+        .str.strip()
+        .replace({"": "Joint", "None": "Joint", "nan": "Joint"})
+    )
     df_to_load["active"] = df_to_load["active"].fillna(True).astype(bool)
 
     for opt_col in ["enable_banking_uid", "enable_banking_iban"]:
