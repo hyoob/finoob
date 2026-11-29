@@ -993,8 +993,29 @@ def get_property_assets_editor_config():
     }
 
 
-def get_accounts_editor_config():
+def get_owners_editor_config():
+    """Returns column configuration for editing accounts.dim_owners."""
+    return {
+        "owner_name": st.column_config.TextColumn(
+            "Owner Name",
+            help="Canonical owner name selectable in the Accounts table (must be unique).",
+            required=True,
+            width="medium",
+        ),
+        "sort_order": st.column_config.NumberColumn(
+            "Display Order",
+            help="Controls the display order in dropdowns and filter controls (1, 2, 3...).",
+            step=1,
+            min_value=1,
+            width="small",
+        ),
+        "updated_at": None,
+    }
+
+
+def get_accounts_editor_config(owner_options=None):
     """Returns column configuration for editing finoob.accounts.dim_accounts."""
+    allowed_owners = [str(o) for o in (owner_options or ["Joint"]) if str(o).strip()] or ["Joint"]
     return {
         "account_id": st.column_config.TextColumn(
             "Canonical ID (account_id)",
@@ -1022,9 +1043,10 @@ def get_accounts_editor_config():
             required=True,
             width="small",
         ),
-        "owner": st.column_config.TextColumn(
+        "owner": st.column_config.SelectboxColumn(
             "Owner",
-            help="Person or household ownership for this account (e.g. 'Joint' or person name).",
+            help="Select from your registered owners (manage allowed owners in 'Manage Account Owners' above).",
+            options=allowed_owners,
             required=True,
             width="small",
         ),

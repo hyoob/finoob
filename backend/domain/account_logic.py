@@ -147,14 +147,56 @@ def get_enable_banking_uid(account_data, account_id):
     return (account_data or {}).get(account_id, {}).get("enable_banking_uid", None)
 
 
-def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_account_ids=None):
+def validate_dim_owners_dataframe(owners_df, in_use_owners=None):
     """
-    Validates edited dim_accounts rows before saving to BigQuery:
+    Validates edited `accounts.dim_owners` rows before saving:
+      - At least one non-empty owner row
+      - No case-insensitive duplicate owner names
+      - Cannot remove an owner that is currently assigned to an account in `accounts.dim_accounts` (`in_use_owners`)
+    Returns (is_valid, error_message).
+    """
+    if owners_df is None or owners_df.empty:
+        return False, "At least one account owner is required."
+
+    seen_lower = {}
+    valid_names = set()
+    for idx, r in owners_df.iterrows():
+        raw_name = r.get("owner_name")
+        name = "" if pd.isna(raw_name) else str(raw_name).strip()
+        if not name or name in ("None", "nan"):
+            continue
+        low = name.lower()
+        if low in seen_lower:
+            return (
+                False,
+                f"Duplicate owner name found: `{name}` conflicts with `{seen_lower[low]}` (owner names must be unique, case-insensitive).",
+            )
+        seen_lower[low] = name
+        valid_names.add(name)
+
+    if not valid_names:
+        return False, "At least one non-empty account owner is required."
+
+    if in_use_owners:
+        missing_in_use = sorted(set(in_use_owners) - valid_names)
+        if missing_in_use:
+            return (
+                False,
+                f"Cannot remove owner(s) currently assigned to one or more bank accounts: `{', '.join(missing_in_use)}`. Reassign those accounts first.",
+            )
+
+    return True, None
+
+
+def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_account_ids=None, valid_owners=None):
+    """
+    Validates edited dim_accounts rows before saving:
       - Non-empty, unique `account_id` matching `^[a-zA-Z0-9_-]+$` (no spaces or ':' which would break transaction_id)
       - Existing accounts with historical transactions (`protected_account_ids`) cannot have their `account_id` removed/renamed
       - Non-empty, unique `account_name`
       - `bank` must exist in `parsers.PARSER_REGISTRY` (`valid_banks`)
       - `account_type` must be in `('Cash', 'Savings')`
+      - `owner` must exist in `accounts.dim_owners` (`valid_owners`)
     Returns (is_valid, error_message).
     """
     if accounts_df is None or accounts_df.empty:
@@ -163,12 +205,14 @@ def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_acc
     seen_ids = set()
     seen_names = set()
     allowed_banks = {str(b).lower() for b in valid_banks} if valid_banks else {"bank_a", "bank_c", "bank_b", "bank_d"}
+    allowed_owners = {str(o).strip() for o in valid_owners if str(o).strip()} if valid_owners else None
 
     for idx, r in accounts_df.iterrows():
         aid = str(r.get("account_id") or "").strip()
         name = str(r.get("account_name") or "").strip()
         bank = str(r.get("bank") or "").strip().lower()
         atype = str(r.get("account_type") or "").strip()
+        owner = str(r.get("owner") or "").strip()
 
         if not aid and not name:
             continue
@@ -198,6 +242,13 @@ def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_acc
             return (
                 False,
                 f"Row {idx + 1} (`{aid}`): `account_type` must be one of: {', '.join(VALID_ACCOUNT_TYPES)}.",
+            )
+        if not owner or owner in ("None", "nan"):
+            return False, f"Row {idx + 1} (`{aid}`): `owner` is required."
+        if allowed_owners and owner not in allowed_owners:
+            return (
+                False,
+                f"Row {idx + 1} (`{aid}`): Owner `{owner}` is not in your registered owners list ({', '.join(sorted(allowed_owners))}). Add `{owner}` in **Manage Account Owners** first.",
             )
 
     if not seen_ids:

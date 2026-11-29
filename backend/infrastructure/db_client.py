@@ -105,6 +105,7 @@ def get_cloud_sync_status(env: str = None) -> dict:
 
 ALL_BQ_MIRROR_TABLES = [
     "accounts.dim_accounts",
+    "accounts.dim_owners",
     "categories.dim_categories",
     "bank_transactions.transactions",
     "assets.dim_loans",
@@ -119,6 +120,7 @@ REASON_TO_BQ_TABLES = {
     "rewind_dev_transactions": ["bank_transactions.transactions", "reporting.table_net_worth"],
     "link_reimbursement": ["bank_transactions.transactions"],
     "save_dim_accounts": ["accounts.dim_accounts", "reporting.table_net_worth"],
+    "save_dim_owners": ["accounts.dim_owners"],
     "link_open_banking": ["accounts.dim_accounts"],
     "save_dim_categories": ["categories.dim_categories"],
     "save_dim_loans": ["assets.dim_loans", "reporting.table_net_worth"],
@@ -274,7 +276,7 @@ _SCHEMA_MIGRATED = False
 
 
 def _ensure_schema_migrations():
-    """Ensures `accounts.dim_accounts` in both PROD and DEV DuckDB files includes the `owner` column."""
+    """Ensures `accounts.dim_accounts` has `owner` and `accounts.dim_owners` exists and is seeded."""
     global _SCHEMA_MIGRATED
     if _SCHEMA_MIGRATED:
         return
@@ -295,6 +297,34 @@ def _ensure_schema_migrations():
                         WHERE owner IS NULL OR TRIM(owner) = ''
                         """
                     )
+                    con.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS accounts.dim_owners (
+                            owner_name VARCHAR,
+                            sort_order INTEGER,
+                            updated_at TIMESTAMP WITH TIME ZONE
+                        )
+                        """
+                    )
+                    existing_owners = {
+                        str(r[0]).strip().lower()
+                        for r in con.execute("SELECT owner_name FROM accounts.dim_owners WHERE owner_name IS NOT NULL").fetchall()
+                        if str(r[0]).strip()
+                    }
+                    acc_owners = [
+                        str(r[0]).strip()
+                        for r in con.execute(
+                            "SELECT DISTINCT owner FROM accounts.dim_accounts WHERE owner IS NOT NULL AND TRIM(owner) != '' ORDER BY owner"
+                        ).fetchall()
+                    ]
+                    for candidate in acc_owners + ["Joint"]:
+                        if candidate and candidate.lower() not in existing_owners:
+                            next_ord = len(existing_owners) + 1
+                            con.execute(
+                                "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+                                [candidate, next_ord],
+                            )
+                            existing_owners.add(candidate.lower())
                 finally:
                     con.close()
             except Exception as e:
@@ -328,6 +358,7 @@ def _normalize_sql_for_duckdb(query: str) -> str:
     dev_mappings = {
         "dev.transactions": "bank_transactions.transactions",
         "dev.dim_accounts": "accounts.dim_accounts",
+        "dev.dim_owners": "accounts.dim_owners",
         "dev.dim_categories": "categories.dim_categories",
         "dev.dim_loans": "assets.dim_loans",
         "dev.dim_property_assets": "assets.dim_property_assets",
@@ -952,6 +983,47 @@ def save_dim_accounts_table(table_id: str, accounts_df: pd.DataFrame) -> tuple[b
 
         backup_prod_db_to_gcs(reason="save_dim_accounts", background=True)
         return True, f"Saved {len(df_to_load)} account record(s)."
+    except Exception as e:
+        return False, str(e)
+
+
+def save_dim_owners_table(table_id: str, owners_df: pd.DataFrame) -> tuple[bool, str]:
+    """Replaces `accounts.dim_owners` in DuckDB with the edited DataFrame."""
+    _ensure_db_files()
+    db_path = config.get_duckdb_path()
+    df_to_load = owners_df.copy()
+
+    for col in ["owner_name", "sort_order", "updated_at"]:
+        if col not in df_to_load.columns:
+            df_to_load[col] = None
+
+    df_to_load["owner_name"] = df_to_load["owner_name"].fillna("").astype(str).str.strip()
+    df_to_load = df_to_load[
+        ~df_to_load["owner_name"].isin(["", "None", "nan"])
+    ].reset_index(drop=True)
+
+    df_to_load["sort_order"] = pd.to_numeric(df_to_load["sort_order"], errors="coerce")
+    for idx in range(len(df_to_load)):
+        if pd.isna(df_to_load.at[idx, "sort_order"]):
+            df_to_load.at[idx, "sort_order"] = idx + 1
+    df_to_load["sort_order"] = df_to_load["sort_order"].astype(int)
+    df_to_load["updated_at"] = datetime.datetime.now(timezone.utc)
+    df_to_load = df_to_load[["owner_name", "sort_order", "updated_at"]].sort_values(
+        ["sort_order", "owner_name"], ascending=[True, True]
+    ).reset_index(drop=True)
+
+    try:
+        with _DB_LOCK:
+            con = duckdb.connect(db_path)
+            try:
+                con.register("_tmp_owners", df_to_load)
+                con.execute("CREATE OR REPLACE TABLE accounts.dim_owners AS SELECT * FROM _tmp_owners")
+                con.unregister("_tmp_owners")
+            finally:
+                con.close()
+
+        backup_prod_db_to_gcs(reason="save_dim_owners", background=True)
+        return True, f"Saved {len(df_to_load)} owner record(s)."
     except Exception as e:
         return False, str(e)
 

@@ -6,7 +6,7 @@ from backend.domain import account_logic
 from backend.infrastructure import db_client, enable_banking_client, queries
 from backend.services import accounts_service, app_service
 
-if "_accounts_modules_reloaded_v2" not in st.session_state:
+if "_accounts_modules_reloaded_v3" not in st.session_state:
     importlib.reload(config)
     importlib.reload(queries)
     importlib.reload(db_client)
@@ -14,7 +14,7 @@ if "_accounts_modules_reloaded_v2" not in st.session_state:
     importlib.reload(account_logic)
     importlib.reload(accounts_service)
     importlib.reload(ui)
-    st.session_state["_accounts_modules_reloaded_v2"] = True
+    st.session_state["_accounts_modules_reloaded_v3"] = True
 
 ui.init_page("Cash & Accounts")
 categories, category_options, account_map, table_id = app_service.load_global_context()
@@ -164,9 +164,30 @@ with tab_overview:
 
 
 # =====================================================================
-# TAB 2: MANAGE ACCOUNTS (accounts.dim_accounts)
+# TAB 2: MANAGE ACCOUNTS (accounts.dim_accounts & accounts.dim_owners)
 # =====================================================================
 with tab_manage:
+    owner_options = accounts_service.get_owner_options(config.OWNERS_TABLE_ID)
+
+    with st.expander(f"👥 Manage Account Owners ({', '.join(owner_options)})", expanded=False):
+        dim_owners_df = accounts_service.get_dim_owners_df(config.OWNERS_TABLE_ID)
+        edited_owners_df = st.data_editor(
+            dim_owners_df,
+            column_config=ui.get_owners_editor_config(),
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            key="dim_owners_editor",
+        )
+        if st.button("💾 Save Owners", type="primary", key="save_dim_owners_btn"):
+            with st.spinner("Saving account owners..."):
+                ok_o, msg_o = accounts_service.save_dim_owners(edited_owners_df, config.OWNERS_TABLE_ID)
+            if ok_o:
+                st.session_state.accounts_save_banner = msg_o
+                st.rerun()
+            else:
+                st.error(f"🚨 {msg_o}")
+
     st.markdown(
         "#### ✏️ Manage Accounts",
         help="Table: `accounts.dim_accounts`. Keep existing Canonical IDs (`account_id`) unchanged so they remain linked to historical transactions.",
@@ -176,7 +197,7 @@ with tab_manage:
 
     edited_accounts_df = st.data_editor(
         dim_accounts_df,
-        column_config=ui.get_accounts_editor_config(),
+        column_config=ui.get_accounts_editor_config(owner_options=owner_options),
         num_rows="dynamic",
         use_container_width=True,
         hide_index=True,

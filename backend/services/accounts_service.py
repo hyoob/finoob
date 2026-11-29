@@ -49,6 +49,7 @@ def get_dim_accounts_df(accounts_table_id=None):
             "account_name",
             "bank",
             "account_type",
+            "owner",
             "active",
             "enable_banking_iban",
             "enable_banking_uid",
@@ -57,9 +58,65 @@ def get_dim_accounts_df(accounts_table_id=None):
     return pd.DataFrame(rows)
 
 
+@st.cache_data(show_spinner=False)
+def get_dim_owners_df(owners_table_id=None):
+    """Fetches the `accounts.dim_owners` table for the Manage Account Owners editor."""
+    target_table = owners_table_id or config.OWNERS_TABLE_ID
+    rows = db_client.run_query(queries.get_dim_owners_query(target_table))
+    if not rows:
+        return pd.DataFrame(columns=["owner_name", "sort_order", "updated_at"])
+    return pd.DataFrame(rows)
+
+
+def get_owner_options(owners_table_id=None):
+    """Returns the ordered list of allowed owner names from `accounts.dim_owners`."""
+    owners_df = get_dim_owners_df(owners_table_id=owners_table_id)
+    opts = []
+    if not owners_df.empty and "owner_name" in owners_df.columns:
+        opts = [
+            str(o).strip()
+            for o in owners_df["owner_name"].dropna().tolist()
+            if str(o).strip()
+        ]
+    # Include any owner currently present on dim_accounts as a safeguard
+    accs_df = get_dim_accounts_df()
+    if not accs_df.empty and "owner" in accs_df.columns:
+        for o in accs_df["owner"].dropna().tolist():
+            o_str = str(o).strip()
+            if o_str and o_str not in opts:
+                opts.append(o_str)
+    if not opts:
+        opts = ["Joint"]
+    return opts
+
+
+def save_dim_owners(edited_owners_df, owners_table_id=None):
+    """
+    Validates and saves `accounts.dim_owners`, ensuring no in-use owner is deleted.
+    Returns (success, message).
+    """
+    target_table = owners_table_id or config.OWNERS_TABLE_ID
+    accs_df = get_dim_accounts_df()
+    in_use = (
+        sorted(set(accs_df["owner"].dropna().astype(str).str.strip().tolist()))
+        if not accs_df.empty and "owner" in accs_df.columns
+        else []
+    )
+    ok_val, err_val = account_logic.validate_dim_owners_dataframe(edited_owners_df, in_use_owners=in_use)
+    if not ok_val:
+        return False, err_val
+
+    ok_save, save_msg = db_client.save_dim_owners_table(target_table, edited_owners_df)
+    if not ok_save:
+        return False, save_msg
+
+    st.cache_data.clear()
+    return True, f"🎉 {save_msg}"
+
+
 def save_dim_accounts(edited_df, accounts_table_id=None):
     """
-    Validates and saves dim_accounts to BigQuery, refreshes Net Worth, and clears cache.
+    Validates and saves dim_accounts, refreshes Net Worth, and clears cache.
     Returns (success, message).
     """
     target_table = accounts_table_id or config.ACCOUNTS_TABLE_ID
@@ -69,11 +126,13 @@ def save_dim_accounts(edited_df, accounts_table_id=None):
         if info.get("bq_balance") is not None and pd.notna(info.get("bq_balance"))
     ]
     valid_banks = list(parsers.PARSER_REGISTRY.keys())
+    valid_owners = get_owner_options()
 
     ok_val, err_val = account_logic.validate_dim_accounts_dataframe(
         edited_df,
         valid_banks=valid_banks,
         protected_account_ids=protected_ids,
+        valid_owners=valid_owners,
     )
     if not ok_val:
         return False, err_val

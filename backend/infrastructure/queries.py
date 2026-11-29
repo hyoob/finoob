@@ -52,6 +52,17 @@ def get_dim_accounts_query(accounts_table_id):
     """
 
 
+def get_dim_owners_query(owners_table_id):
+    return f"""
+        SELECT
+            owner_name,
+            sort_order,
+            updated_at
+        FROM `{owners_table_id}`
+        ORDER BY COALESCE(sort_order, 999) ASC, owner_name ASC
+    """
+
+
 def get_dim_categories_query(categories_table_id):
     return f"""
         SELECT

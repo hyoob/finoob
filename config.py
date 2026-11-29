@@ -31,6 +31,9 @@ TRANSACTIONS_DEV_TABLE_ID = f"{BQ_PROJECT_ID}.{DEV_DATASET_ID}.transactions"
 ACCOUNTS_PROD_TABLE_ID = f"{BQ_PROJECT_ID}.accounts.dim_accounts"
 ACCOUNTS_DEV_TABLE_ID = f"{BQ_PROJECT_ID}.{DEV_DATASET_ID}.dim_accounts"
 
+OWNERS_PROD_TABLE_ID = f"{BQ_PROJECT_ID}.accounts.dim_owners"
+OWNERS_DEV_TABLE_ID = f"{BQ_PROJECT_ID}.{DEV_DATASET_ID}.dim_owners"
+
 CATEGORIES_PROD_TABLE_ID = f"{BQ_PROJECT_ID}.categories.dim_categories"
 CATEGORIES_DEV_TABLE_ID = f"{BQ_PROJECT_ID}.{DEV_DATASET_ID}.dim_categories"
 
@@ -59,7 +62,7 @@ STOCK_TICKER = "STOCK"
 
 def set_environment(env):
     """Updates active environment ('dev' or 'prod') and rebinds all mutable table constants."""
-    global ENV, ACCOUNTS_TABLE_ID, CATEGORIES_TABLE_ID, LOANS_TABLE_ID, PROPERTY_ASSETS_TABLE_ID, MORTGAGE_TABLE_ID
+    global ENV, ACCOUNTS_TABLE_ID, OWNERS_TABLE_ID, CATEGORIES_TABLE_ID, LOANS_TABLE_ID, PROPERTY_ASSETS_TABLE_ID, MORTGAGE_TABLE_ID
     target = str(env or DEFAULT_ENV).strip().lower()
     if target not in ("dev", "prod"):
         target = DEFAULT_ENV
@@ -69,6 +72,7 @@ def set_environment(env):
     except Exception:
         pass
     ACCOUNTS_TABLE_ID = ACCOUNTS_DEV_TABLE_ID if ENV == "dev" else ACCOUNTS_PROD_TABLE_ID
+    OWNERS_TABLE_ID = OWNERS_DEV_TABLE_ID if ENV == "dev" else OWNERS_PROD_TABLE_ID
     CATEGORIES_TABLE_ID = CATEGORIES_DEV_TABLE_ID if ENV == "dev" else CATEGORIES_PROD_TABLE_ID
     LOANS_TABLE_ID = LOANS_DEV_TABLE_ID if ENV == "dev" else LOANS_PROD_TABLE_ID
     PROPERTY_ASSETS_TABLE_ID = PROPERTY_ASSETS_DEV_TABLE_ID if ENV == "dev" else PROPERTY_ASSETS_PROD_TABLE_ID
