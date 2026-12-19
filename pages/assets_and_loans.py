@@ -5,6 +5,7 @@ import config
 import ui
 from backend.domain import assets_logic, stocks_logic
 from backend.infrastructure import db_client, queries
+from backend.infrastructure import stock_parsers
 from backend.services import assets_service, market_data_service, mortgage_service, stocks_service
 
 if "_assets_modules_reloaded_v1" not in st.session_state:
@@ -249,19 +250,30 @@ with tab_property:
 
 
 # =====================================================================
-# TAB 3: STOCKS & VESTING (NATIVE DUCKDB TABLE + OPTIONAL GSHEET SYNC)
+# TAB 3: STOCKS & VESTING (NATIVE BROKER IMPORTER + LIVE YFINANCE MARK-TO-MARKET)
 # =====================================================================
 with tab_stocks:
-    _, hdr_col2 = st.columns([3, 1])
+    price_meta = stocks_service.get_latest_stock_price_meta()
+    hdr_col1, hdr_col2 = st.columns([3, 1])
+    with hdr_col1:
+        if price_meta and price_meta.get("goog_eur"):
+            upd_raw = price_meta.get("updated_at")
+            upd_str = pd.to_datetime(upd_raw).strftime("%Y-%m-%d %H:%M UTC") if upd_raw is not None else "N/A"
+            st.caption(
+                f"Mark-to-Market Valuation active · Cached `{config.STOCK_TICKER}`: "
+                f"**€{float(price_meta['goog_eur']):,.2f}** "
+                f"(${float(price_meta['goog_usd']):,.2f} × {float(price_meta['usd_eur']):.4f}) · "
+                f"Updated: {upd_str}"
+            )
     with hdr_col2:
         if st.button(
-            "🔄 Sync from Google Sheet",
+            "🔄 Refresh Prices & Vesting",
             use_container_width=True,
-            key="sync_stocks_gsheet_btn",
-            help="Pulls the latest Stocks & Vesting schedule from Google Sheets into `assets.stocks`.",
+            key="refresh_stocks_prices_btn",
+            help="Fetches latest STOCK & USD/EUR prices via yfinance, auto-promotes passed vest dates, and updates Net Worth.",
         ):
-            with st.spinner("Pulling latest Stocks rows from Google Sheets..."):
-                ok, msg = stocks_service.sync_stocks_from_google_sheet()
+            with st.spinner("Refreshing STOCK/EUR prices & rebuilding Net Worth..."):
+                ok, msg, _ = stocks_service.refresh_prices_and_vesting()
             if ok:
                 st.session_state.assets_save_banner = f"🎉 {msg}"
                 st.rerun()
@@ -269,13 +281,15 @@ with tab_stocks:
                 st.error(f"🚨 {msg}")
 
     stocks_df = None
+    monthly_history_df = pd.DataFrame()
     try:
         stocks_df = stocks_service.get_stocks_data(config.STOCKS_TABLE_ID)
+        monthly_history_df = stocks_service.get_stocks_monthly_history()
     except Exception as e:
         st.error(f"Error fetching stock data: {e}")
 
     if stocks_df is not None and stocks_df.empty:
-        st.info("No stock data available.")
+        st.info("No stock data available. Upload your broker broker exports below to get started.")
     elif stocks_df is not None:
         with st.spinner(f"Fetching live price for {config.STOCK_TICKER}..."):
             stock_info = market_data_service.get_stock_price(config.STOCK_TICKER)
@@ -289,29 +303,152 @@ with tab_stocks:
             st.warning(f"Could not retrieve live market data for ticker: **{config.STOCK_TICKER}**")
 
         ui.render_stock_metrics(stock_metrics)
+        if stock_metrics.get("auto_vested_count", 0) > 0:
+            st.info(
+                f"ℹ️ **{stock_metrics['auto_vested_count']} vest(s)** have auto-promoted from your unvested schedule "
+                f"using your historical net deposit ratio. Drop in a fresh broker Stock Statement below anytime to reconcile exact deposited shares."
+            )
         st.divider()
-        ui.render_stock_visualizations(stocks_df)
+        ui.render_stock_visualizations(stocks_df, monthly_history_df=monthly_history_df)
 
-        st.divider()
-        with st.expander("✏️ Edit Stocks & Vesting Schedule", expanded=False):
-            edit_stocks_df = stocks_df.copy()
-            if "Date" in edit_stocks_df.columns:
-                edit_stocks_df["Date"] = pd.to_datetime(edit_stocks_df["Date"], errors="coerce").dt.date
-            edited_stocks_df = st.data_editor(
-                edit_stocks_df,
+    st.divider()
+    with st.expander("📥 Import Broker Exports (broker CSV / Excel)", expanded=False):
+        st.caption(
+            "Upload your **Stock Statement** (realized vests, deduplicated by `Purno`) and/or "
+            "**Restricted Shares Vesting** (unvested schedule) CSV/XLSX exports from broker at Work. "
+            "You can upload one or both files at once (or a single workbook containing both sheets)."
+        )
+        uploaded_files = st.file_uploader(
+            "Drop broker CSV or Excel export(s)",
+            type=["csv", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="broker_stock_uploader",
+        )
+        if uploaded_files:
+            combined_vests = []
+            combined_unvested = []
+            parse_errors = []
+
+            for uf in uploaded_files:
+                parsed = stock_parsers.detect_and_parse_stock_upload(uf.getvalue(), filename=uf.name)
+                if parsed["vests_df"] is not None:
+                    combined_vests.append(parsed["vests_df"])
+                if parsed["unvested_df"] is not None:
+                    combined_unvested.append(parsed["unvested_df"])
+                parse_errors.extend(parsed["errors"])
+
+            for err in parse_errors:
+                st.warning(f"⚠️ {err}")
+
+            merged_vests_df = (
+                pd.concat(combined_vests, ignore_index=True).drop_duplicates(subset=["purno"], keep="last")
+                if combined_vests
+                else None
+            )
+            merged_unvested_df = (
+                pd.concat(combined_unvested, ignore_index=True)
+                .drop_duplicates(subset=["vest_date", "grant_id"], keep="last")
+                if combined_unvested
+                else None
+            )
+
+            if merged_vests_df is not None:
+                st.success(
+                    f"✅ Detected **Realized Stock Statement**: **{len(merged_vests_df)}** vests "
+                    f"({merged_vests_df['vest_date'].min()} → {merged_vests_df['vest_date'].max()}, "
+                    f"**{merged_vests_df['shares_deposited'].sum():,.3f}** net shares deposited across "
+                    f"{merged_vests_df['grant_id'].nunique()} grants)."
+                )
+                st.dataframe(merged_vests_df.head(5), use_container_width=True, hide_index=True)
+
+            if merged_unvested_df is not None:
+                st.success(
+                    f"✅ Detected **Unvested Schedule**: **{len(merged_unvested_df)}** rows "
+                    f"({merged_unvested_df['vest_date'].min()} → {merged_unvested_df['vest_date'].max()}, "
+                    f"**{merged_unvested_df['total_gsus'].sum():,.3f}** total GSUs across "
+                    f"{merged_unvested_df['grant_id'].nunique()} grants)."
+                )
+                st.dataframe(merged_unvested_df.head(5), use_container_width=True, hide_index=True)
+
+            if merged_vests_df is not None or merged_unvested_df is not None:
+                if st.button("🚀 Import Broker Data & Refresh Net Worth", type="primary", key="commit_broker_import_btn"):
+                    with st.spinner("Importing broker data, rebuilding stocks & refreshing Net Worth..."):
+                        ok, msg, _ = stocks_service.import_broker_upload(
+                            vests_df=merged_vests_df,
+                            unvested_df=merged_unvested_df,
+                        )
+                    if ok:
+                        st.session_state.assets_save_banner = f"🎉 {msg}"
+                        st.rerun()
+                    else:
+                        st.error(f"🚨 {msg}")
+
+    with st.expander("✏️ Manage Unvested Schedule, Share Sales & Realized Records", expanded=False):
+        sub_unv, sub_sales, sub_real = st.tabs([
+            "🗓️ Unvested Schedule",
+            "💸 Share Sales Log",
+            "📜 Realized Broker Vests",
+        ])
+
+        with sub_unv:
+            unv_df = stocks_service.get_stock_unvested()
+            if not unv_df.empty:
+                for dcol in ("vest_date", "grant_date"):
+                    if dcol in unv_df.columns:
+                        unv_df[dcol] = pd.to_datetime(unv_df[dcol], errors="coerce").dt.date
+            else:
+                unv_df = pd.DataFrame(columns=["vest_date", "grant_id", "grant_date", "total_gsus", "original_gsus", "deus"])
+
+            edited_unv_df = st.data_editor(
+                unv_df,
                 num_rows="dynamic",
                 use_container_width=True,
                 hide_index=True,
-                key="stocks_table_editor",
+                key="stock_unvested_editor",
             )
-            if st.button("💾 Save Stocks Table & Refresh Net Worth", type="primary", key="save_stocks_btn"):
-                with st.spinner("Saving stocks table and refreshing Net Worth..."):
-                    ok, msg = stocks_service.save_stocks_data(edited_stocks_df)
+            if st.button("💾 Save Unvested Schedule & Refresh Net Worth", type="primary", key="save_unvested_btn"):
+                with st.spinner("Saving unvested schedule and refreshing Net Worth..."):
+                    ok, msg = stocks_service.save_unvested_schedule(edited_unv_df)
                 if ok:
                     st.session_state.assets_save_banner = f"🎉 {msg}"
                     st.rerun()
                 else:
                     st.error(f"🚨 {msg}")
+
+        with sub_sales:
+            st.caption("Log any share sales here to deduct sold shares from Net Shares Held and Net Worth.")
+            sales_df = stocks_service.get_stock_sales()
+            if not sales_df.empty and "sale_date" in sales_df.columns:
+                sales_df["sale_date"] = pd.to_datetime(sales_df["sale_date"], errors="coerce").dt.date
+            edited_sales_df = st.data_editor(
+                sales_df,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                key="stock_sales_editor",
+                column_config={
+                    "sale_date": st.column_config.DateColumn("Sale Date"),
+                    "shares_sold": st.column_config.NumberColumn("Shares Sold", format="%.4f", min_value=0.0),
+                    "price_eur": st.column_config.NumberColumn("Sale Price (€)", format="€%,.2f"),
+                    "notes": st.column_config.TextColumn("Notes"),
+                },
+            )
+            if st.button("💾 Save Share Sales & Refresh Net Worth", type="primary", key="save_stock_sales_btn"):
+                with st.spinner("Saving share sales and refreshing Net Worth..."):
+                    ok, msg = stocks_service.save_stock_sales(edited_sales_df)
+                if ok:
+                    st.session_state.assets_save_banner = f"🎉 {msg}"
+                    st.rerun()
+                else:
+                    st.error(f"🚨 {msg}")
+
+        with sub_real:
+            real_df = stocks_service.get_stock_vests()
+            if real_df.empty:
+                st.info("No realized broker vests imported yet.")
+            else:
+                st.caption(f"{len(real_df)} realized broker releases · {real_df['shares_deposited'].sum():,.3f} total net shares deposited")
+                st.dataframe(real_df, use_container_width=True, hide_index=True)
 
 
 # =====================================================================

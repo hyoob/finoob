@@ -15,6 +15,7 @@ from google.cloud import bigquery, storage
 from google.oauth2 import service_account
 
 import backend.infrastructure.queries as queries
+import backend.infrastructure.stocks_store as stocks_store
 import config
 
 SCOPES = [
@@ -110,6 +111,11 @@ ALL_BQ_MIRROR_TABLES = [
     "bank_transactions.transactions",
     "assets.dim_loans",
     "assets.dim_property_assets",
+    "assets.stocks",
+    "assets.stock_vests",
+    "assets.stock_unvested",
+    "assets.stock_sales",
+    "assets.stock_prices_monthly",
     "liabilities.dim_mortgage_terms",
     "reporting.table_net_worth",
 ]
@@ -127,9 +133,20 @@ REASON_TO_BQ_TABLES = {
     "save_dim_property_assets": ["assets.dim_property_assets", "reporting.table_net_worth"],
     "save_mortgage_updates": ["liabilities.dim_mortgage_terms", "reporting.table_net_worth"],
     "refresh_net_worth": ["reporting.table_net_worth"],
-    "save_stocks": ["reporting.table_net_worth"],
+    "save_stocks": ["assets.stocks", "reporting.table_net_worth"],
     "save_pension": ["reporting.table_net_worth"],
-    "sync_stocks_gsheet": ["reporting.table_net_worth"],
+    "sync_stocks_gsheet": ["assets.stocks", "reporting.table_net_worth"],
+    "import_stock_vests": ["assets.stock_vests", "assets.stocks", "reporting.table_net_worth"],
+    "import_stock_unvested": ["assets.stock_unvested", "assets.stocks", "reporting.table_net_worth"],
+    "import_stock_bundle": [
+        "assets.stock_vests",
+        "assets.stock_unvested",
+        "assets.stock_prices_monthly",
+        "assets.stocks",
+        "reporting.table_net_worth",
+    ],
+    "save_stock_sales": ["assets.stock_sales", "assets.stocks", "reporting.table_net_worth"],
+    "refresh_stock_prices": ["assets.stock_prices_monthly", "assets.stocks", "reporting.table_net_worth"],
     "sync_pension_gsheet": ["reporting.table_net_worth"],
 }
 
@@ -325,6 +342,7 @@ def _ensure_schema_migrations():
                                 [candidate, next_ord],
                             )
                             existing_owners.add(candidate.lower())
+                    stocks_store.ensure_stocks_schema_in_con(con)
                 finally:
                     con.close()
             except Exception as e:
@@ -1275,3 +1293,116 @@ def sync_pension_from_gsheet() -> tuple[bool, str]:
         return True, f"Synced {arrow_tbl.num_rows} pension rows from Google Sheets into DuckDB!"
     except Exception as e:
         return False, str(e)
+
+
+def import_stock_bundle(
+    vests_df: pd.DataFrame | None = None,
+    unvested_df: pd.DataFrame | None = None,
+    refresh_prices_if_missing: bool = True,
+) -> tuple[bool, str, dict]:
+    """
+    Atomically imports realized broker vests (upsert by `purno`) and/or unvested schedule
+    (replace `assets.stock_unvested`), rebuilds `assets.stocks` and Net Worth, and backs up to GCS/BQ.
+    """
+    _ensure_db_files()
+    db_path = config.get_duckdb_path()
+    summary: dict = {}
+    try:
+        with _DB_LOCK:
+            con = duckdb.connect(db_path)
+            try:
+                stocks_store.ensure_stocks_schema_in_con(con, upgrade_net_worth_view=True)
+                if vests_df is not None and not vests_df.empty:
+                    summary["vests"] = stocks_store.upsert_stock_vests_in_con(con, vests_df)
+                if unvested_df is not None:
+                    summary["unvested_rows"] = stocks_store.replace_stock_unvested_in_con(con, unvested_df)
+
+                if refresh_prices_if_missing:
+                    p_cnt = con.execute("SELECT COUNT(*) FROM assets.stock_prices_monthly").fetchall()[0][0]
+                    if p_cnt == 0:
+                        from backend.services.market_data_service import fetch_goog_eur_monthly_history
+
+                        monthly_df, spot_info = fetch_goog_eur_monthly_history(ticker=config.STOCK_TICKER)
+                        stocks_store.replace_stock_prices_in_con(con, monthly_df)
+                        summary["spot"] = spot_info
+
+                summary["rebuild"] = stocks_store.rebuild_stocks_materialized_in_con(con)
+                _refresh_mortgage_and_net_worth_in_con(con)
+            finally:
+                con.close()
+
+        backup_prod_db_to_gcs(reason="import_stock_bundle", background=True)
+        parts = []
+        if "vests" in summary:
+            v = summary["vests"]
+            parts.append(f"{v['inserted']} new + {v['updated']} updated realized vest(s) ({v['total']} total)")
+        if "unvested_rows" in summary:
+            parts.append(f"{summary['unvested_rows']} unvested schedule row(s)")
+        msg = "Imported " + " and ".join(parts) + " & refreshed Net Worth."
+        return True, msg, summary
+    except Exception as e:
+        return False, str(e), summary
+
+
+def save_stock_sales_table(sales_df: pd.DataFrame) -> tuple[bool, str]:
+    """Replaces `assets.stock_sales`, rebuilds `assets.stocks` & Net Worth, and backs up to GCS/BQ."""
+    _ensure_db_files()
+    db_path = config.get_duckdb_path()
+    try:
+        with _DB_LOCK:
+            con = duckdb.connect(db_path)
+            try:
+                cnt = stocks_store.replace_stock_sales_in_con(con, sales_df)
+                stocks_store.rebuild_stocks_materialized_in_con(con)
+                _refresh_mortgage_and_net_worth_in_con(con)
+            finally:
+                con.close()
+
+        backup_prod_db_to_gcs(reason="save_stock_sales", background=True)
+        return True, f"Saved {cnt} stock sale record(s) and refreshed Net Worth."
+    except Exception as e:
+        return False, str(e)
+
+
+def refresh_stock_prices_and_vesting(
+    trigger_backup: bool = True,
+    background_backup: bool = True,
+    env: str | None = None,
+) -> tuple[bool, str, dict]:
+    """
+    Fetches latest monthly + spot STOCK & USDEUR prices from yfinance, updates
+    `assets.stock_prices_monthly`, promotes any newly-vested unvested rows,
+    rebuilds `assets.stocks` & `reporting.table_net_worth`, and backs up to GCS/BQ.
+    """
+    _ensure_db_files()
+    target_env = (env or config.ENV or "prod").lower()
+    db_path = config.DUCKDB_DEV_PATH if target_env == "dev" else config.DUCKDB_PROD_PATH
+
+    try:
+        from backend.services.market_data_service import fetch_goog_eur_monthly_history
+
+        monthly_df, spot_info = fetch_goog_eur_monthly_history(ticker=config.STOCK_TICKER)
+
+        with _DB_LOCK:
+            con = duckdb.connect(db_path)
+            try:
+                stocks_store.ensure_stocks_schema_in_con(con, upgrade_net_worth_view=True)
+                p_cnt = stocks_store.replace_stock_prices_in_con(con, monthly_df)
+                rebuild_info = stocks_store.rebuild_stocks_materialized_in_con(con)
+                _refresh_mortgage_and_net_worth_in_con(con)
+            finally:
+                con.close()
+
+        if trigger_backup:
+            backup_prod_db_to_gcs(reason="refresh_stock_prices", background=background_backup, env=target_env)
+
+        msg = (
+            f"Refreshed {p_cnt} monthly price points "
+            f"({config.STOCK_TICKER} ${spot_info['goog_usd']:.2f} × {spot_info['usd_eur']:.4f} = €{spot_info['goog_eur']:.2f}), "
+            f"rebuilt {rebuild_info['total_rows']} stock rows "
+            f"({rebuild_info['cur_net_shares']:.3f} net shares = €{rebuild_info['cur_net_value_eur']:,.0f}), "
+            f"and updated Net Worth."
+        )
+        return True, msg, {"spot": spot_info, "rebuild": rebuild_info, "price_rows": p_cnt}
+    except Exception as e:
+        return False, str(e), {}

@@ -267,7 +267,49 @@ def get_stocks_data_query(table_id):
     return f"""
         SELECT *
         FROM `{table_id}`
-        ORDER BY Date ASC
+        ORDER BY Date ASC, Total_Vested_GSUs ASC
+    """
+
+
+def get_stocks_monthly_history_query():
+    return """
+        SELECT month, account, net_shares_held, goog_eur, balance
+        FROM assets.view_stocks_monthly
+        ORDER BY month ASC
+    """
+
+
+def get_stock_vests_query():
+    return """
+        SELECT purno, vest_date, award_date, grant_id, gsus_vested, shares_deposited,
+               fmv, currency, fx_rate, taxable_amount, tax_withheld, release_type, jurisdiction
+        FROM assets.stock_vests
+        ORDER BY vest_date DESC, grant_id ASC
+    """
+
+
+def get_stock_unvested_query():
+    return """
+        SELECT vest_date, grant_id, grant_date, total_gsus, original_gsus, deus, plan_name, award_name
+        FROM assets.stock_unvested
+        ORDER BY vest_date ASC, grant_id ASC
+    """
+
+
+def get_stock_sales_query():
+    return """
+        SELECT sale_date, shares_sold, price_eur, notes
+        FROM assets.stock_sales
+        ORDER BY sale_date DESC
+    """
+
+
+def get_latest_stock_price_meta_query():
+    return """
+        SELECT month, price_date, goog_usd, usd_eur, goog_eur, updated_at
+        FROM assets.stock_prices_monthly
+        ORDER BY is_latest DESC, month DESC
+        LIMIT 1
     """
 
 

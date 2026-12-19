@@ -545,32 +545,49 @@ def render_simulation_inputs(defaults, include_extra_payment=False):
 def render_stock_metrics(metrics):
     """Renders the summary metrics for the stocks page."""
     m1, m2, m3, m4 = st.columns(4)
+    net_shares = metrics.get("net_shares_held", 0.0) or 0.0
+    unvested_gsus = metrics.get("unvested_gsus", 0.0) or 0.0
+    auto_cnt = metrics.get("auto_vested_count", 0) or 0
+
+    vested_help = f"{net_shares:,.3f} net shares held"
+    if auto_cnt > 0:
+        vested_help += f" (includes {auto_cnt} auto-vested schedule row(s) pending broker CSV)"
+
     m1.metric(
-        "Net Vested Value", 
-        f"€{metrics.get('current_vested_val', 0):,.0f}"
+        "Net Vested Value",
+        f"€{metrics.get('current_vested_val', 0):,.0f}",
+        delta=f"{net_shares:,.3f} net shares" if net_shares > 0 else None,
+        delta_color="off",
+        help=vested_help,
     )
     m2.metric(
-        "Future Value (Unvested)", 
-        f"€{metrics.get('future_val', 0):,.0f}"
+        "Future Value (Unvested)",
+        f"€{metrics.get('future_val', 0):,.0f}",
+        delta=f"{unvested_gsus:,.1f} unvested GSUs" if unvested_gsus > 0 else None,
+        delta_color="off",
+        help="Projected after-tax value of remaining unvested GSUs at current EUR price.",
     )
     m3.metric(
-        "Total Projected Net", 
-        f"€{metrics.get('total_potential_val', 0):,.0f}"
+        "Total Projected Net",
+        f"€{metrics.get('total_potential_val', 0):,.0f}",
     )
     m4.metric(
-        "Next Vesting Event", 
-        metrics.get('next_vest_msg', 'N/A'),
-        help=metrics.get('next_vest_help')
+        "Next Vesting Event",
+        metrics.get("next_vest_msg", "N/A"),
+        help=metrics.get("next_vest_help"),
     )
+
 
 def render_stock_price_card(stock_info):
     """Renders a card with the current stock price information and a historical chart."""
-    price = stock_info.get('price', 0)
-    prev_close = stock_info.get('previous_close', 0)
-    currency_symbol = "$" if stock_info.get('currency') == "USD" else "€" # Simple currency handling
-    name = stock_info.get('name', '')
-    history_df = stock_info.get('history')
-    
+    price = stock_info.get("price", 0)
+    prev_close = stock_info.get("previous_close", 0)
+    currency_symbol = "$" if stock_info.get("currency") == "USD" else "€"
+    price_eur = stock_info.get("price_eur")
+    usd_eur = stock_info.get("usd_eur")
+    name = stock_info.get("name", "")
+    history_df = stock_info.get("history")
+
     delta_str = "N/A"
     if price and prev_close and price > 0 and prev_close > 0:
         delta = price - prev_close
@@ -578,13 +595,15 @@ def render_stock_price_card(stock_info):
         delta_str = f"{delta:+.2f} ({delta_pct:+.2f}%)"
 
     st.subheader(f"Live Market Data for {name}")
-    
+
     col1, col2 = st.columns([1, 2])
 
     with col1:
         st.metric("Current Price", f"{currency_symbol}{price:,.2f}", delta=delta_str)
-        day_low = stock_info.get('day_low')
-        day_high = stock_info.get('day_high')
+        if price_eur is not None and usd_eur is not None:
+            st.caption(f"EUR Equivalent: **€{price_eur:,.2f}** (USD/EUR {usd_eur:.4f})")
+        day_low = stock_info.get("day_low")
+        day_high = stock_info.get("day_high")
         if day_low and day_high:
             st.caption(f"Day Low: {day_low:.2f} | Day High: {day_high:.2f}")
 
@@ -592,8 +611,7 @@ def render_stock_price_card(stock_info):
         if history_df is not None and not history_df.empty:
             min_date = history_df.index.min().date()
             max_date = history_df.index.max().date()
-            
-            # Default to 1 year ago
+
             default_start = max(min_date, max_date - pd.Timedelta(days=365))
 
             start_date, end_date = st.slider(
@@ -601,30 +619,71 @@ def render_stock_price_card(stock_info):
                 min_value=min_date,
                 max_value=max_date,
                 value=(default_start, max_date),
-                format="YYYY-MM-DD"
+                format="YYYY-MM-DD",
             )
-            
+
             filtered_df = history_df[(history_df.index.date >= start_date) & (history_df.index.date <= end_date)]
-            st.line_chart(filtered_df['Close'], use_container_width=True)
+            st.line_chart(filtered_df["Close"], use_container_width=True)
         else:
             st.caption("Historical chart data not available.")
 
-def render_stock_visualizations(df):
-    """Renders the charts and data table for the stocks page."""
-    tab1, tab2 = st.tabs(["📊 Charts", "📄 Data"])
+
+def render_stock_visualizations(df, monthly_history_df=None):
+    """Renders Mark-to-Market history, projected equity trajectory, and schedule data."""
+    tab1, tab2 = st.tabs(["📊 Charts", "📄 Schedule Data"])
 
     with tab1:
-        st.subheader("Cumulative Net Value Over Time")
-        st.line_chart(df, x="Date", y="Total_Vested_after_tax")
-        
-        st.subheader("Vesting Schedule (GSUs per Date)")
-        st.bar_chart(df, x="Date", y="GSUs")
+        if monthly_history_df is not None and not monthly_history_df.empty:
+            st.subheader("Historical Portfolio Value (Mark-to-Market EUR)")
+            st.caption("Actual monthly net shares held × historical month-end STOCK EUR close.")
+            hist_chart = monthly_history_df.rename(
+                columns={"month": "Month", "balance": "Portfolio Value (€)"}
+            )
+            st.line_chart(hist_chart, x="Month", y="Portfolio Value (€)", use_container_width=True)
+
+        st.subheader("Projected Cumulative Net Equity (at Current Price)")
+        if df is not None and not df.empty:
+            cum_daily = (
+                df.groupby("Date", as_index=False)["Total_Vested_after_tax"]
+                .max()
+                .rename(columns={"Total_Vested_after_tax": "Cumulative Net Value (€)"})
+            )
+            st.line_chart(cum_daily, x="Date", y="Cumulative Net Value (€)", use_container_width=True)
+
+            st.subheader("Vesting Schedule (GSUs per Vest Date)")
+            gsu_daily = df.groupby("Date", as_index=False)["GSUs"].sum()
+            st.bar_chart(gsu_daily, x="Date", y="GSUs", use_container_width=True)
 
     with tab2:
+        display_cols = [
+            c
+            for c in [
+                "Date",
+                "Grant",
+                "Status",
+                "GSUs",
+                "Net_Shares",
+                "Total_Net_Shares",
+                "Total_Vested_after_tax",
+                "Vest_FMV_EUR",
+                "Purno",
+            ]
+            if c in df.columns
+        ]
+        view_df = df[display_cols].sort_values(["Date", "Grant"], ascending=[False, True]).copy()
+        if "Date" in view_df.columns:
+            view_df["Date"] = pd.to_datetime(view_df["Date"]).dt.date
         st.dataframe(
-            df.sort_values("Date", ascending=False),
+            view_df,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config={
+                "GSUs": st.column_config.NumberColumn("GSUs", format="%.3f"),
+                "Net_Shares": st.column_config.NumberColumn("Net Shares", format="%.3f"),
+                "Total_Net_Shares": st.column_config.NumberColumn("Cum. Net Shares", format="%.3f"),
+                "Total_Vested_after_tax": st.column_config.NumberColumn("Cum. Net Value (€)", format="€%,.0f"),
+                "Vest_FMV_EUR": st.column_config.NumberColumn("Vest FMV (€)", format="€%,.2f"),
+            },
         )
 
 
