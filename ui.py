@@ -206,9 +206,10 @@ def init_page(page_title_suffix=None):
     # 2. Sidebar Controls (Family Mode vs. Personal Mode)
     if config.is_family_mode():
         from backend import i18n
-        from backend.infrastructure import storage_backend, user_context
+        from backend.infrastructure import google_auth, storage_backend, user_context
         from backend.services import settings_service
 
+        google_auth.flush_pending_cookie()
         hh_settings = settings_service.get_household_settings()
         ctx = user_context.get_current_context()
         with st.sidebar:
@@ -255,6 +256,7 @@ def init_page(page_title_suffix=None):
                 st.rerun()
 
         display_title(config.ENV)
+        google_auth.render_conflict_banner_if_needed()
         return
 
     with st.sidebar:
