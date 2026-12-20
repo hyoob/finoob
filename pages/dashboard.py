@@ -362,24 +362,21 @@ def _render_projection_simulator_fragment(
             )
 
 
-if "dashboard_analytics_bundle" not in st.session_state:
-    try:
-        with st.spinner("Loading financial dashboard..."):
-            st.session_state.dashboard_analytics_bundle = _load_full_dashboard_bundle(
-                config.MONTHLY_FINANCE_VIEW_ID,
-                config.YEARLY_FINANCE_VIEW_ID,
-                config.NET_WORTH_TABLE_ID,
-                config.get_table_id(),
-                config.ACCOUNTS_TABLE_ID,
-                config.STOCKS_TABLE_ID,
-                config.MORTGAGE_SCHEDULE_VIEW_ID,
-                cache_scope=config.get_cache_scope(),
-            )
-    except Exception as e:
-        st.error(f"Error fetching financial dashboard data: {e}")
-        st.stop()
+try:
+    bundle = _load_full_dashboard_bundle(
+        config.MONTHLY_FINANCE_VIEW_ID,
+        config.YEARLY_FINANCE_VIEW_ID,
+        config.NET_WORTH_TABLE_ID,
+        config.get_table_id(),
+        config.ACCOUNTS_TABLE_ID,
+        config.STOCKS_TABLE_ID,
+        config.MORTGAGE_SCHEDULE_VIEW_ID,
+        cache_scope=config.get_cache_scope(),
+    )
+except Exception as e:
+    st.error(f"Error fetching financial dashboard data: {e}")
+    st.stop()
 
-bundle = st.session_state.dashboard_analytics_bundle
 raw_monthly_df = bundle["monthly_df"]
 yearly_rows = bundle["yearly_rows"]
 nw_breakdown_df = bundle["nw_breakdown_df"]

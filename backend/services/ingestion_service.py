@@ -3,6 +3,7 @@ from backend.infrastructure import parsers, db_client, queries, enable_banking_c
 from backend.domain import account_logic, categorization_logic, transaction_logic
 from backend.services import accounts_service, rules_service
 import pandas as pd
+import streamlit as st
 import config
 
 
@@ -255,6 +256,7 @@ def save_transactions_workflow(table_id, account_id, edited_df, staged_reimb_lin
     else:
         update_success, error_msg = db_client.update_net_worth_table()
     accounts_service._fetch_accounts_with_balances_cached.clear()
+    st.cache_data.clear()
 
     return len(clean_df), update_success, error_msg
 
@@ -455,6 +457,7 @@ def save_multi_account_transactions_workflow(table_id, combined_edited_df, stage
     else:
         update_success, error_msg = db_client.update_net_worth_table()
     accounts_service._fetch_accounts_with_balances_cached.clear()
+    st.cache_data.clear()
 
     return len(final_df), len(enriched_batches), update_success, error_msg
 

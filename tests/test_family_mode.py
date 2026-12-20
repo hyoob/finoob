@@ -251,6 +251,32 @@ class TestFamilyMode(unittest.TestCase):
             self.assertEqual(val["issues"], [])
             self.assertAlmostEqual(val["start_balance"], 1450.0, places=2)
 
+            # Save batch via save_multi_account_transactions_workflow and confirm dashboard immediately populates
+            save_df = new_tx.copy()
+            save_df["account_id"] = acc_id
+            save_df["account"] = "Checking"
+            save_df["category"] = "Courses & Alimentation"
+            save_df["label"] = "Test"
+            n_saved, n_accs, ok_nw, err_nw = ingestion_service.save_multi_account_transactions_workflow(
+                config.get_table_id(), save_df
+            )
+            self.assertEqual(n_saved, 2)
+            self.assertEqual(n_accs, 1)
+            self.assertTrue(ok_nw, err_nw)
+
+            bundle_after = dashboard_service.load_dashboard_analytics_bundle(
+                monthly_view_id=config.MONTHLY_FINANCE_VIEW_ID,
+                yearly_view_id=config.YEARLY_FINANCE_VIEW_ID,
+                nw_table_id=config.NET_WORTH_TABLE_ID,
+                tx_table_id=config.get_table_id(),
+                accounts_table_id=config.ACCOUNTS_TABLE_ID,
+                stocks_table_id=config.STOCKS_TABLE_ID,
+                mortgage_schedule_view_id=config.MORTGAGE_SCHEDULE_VIEW_ID,
+            )
+            self.assertFalse(bundle_after["monthly_df"].empty, "Dashboard monthly_df must populate after save!")
+            bal_col = "net_worth" if "net_worth" in bundle_after["monthly_df"].columns else "EOM_total_balance"
+            self.assertAlmostEqual(float(bundle_after["monthly_df"].iloc[0][bal_col]), 1000.0, places=2)
+
             # Subsequent import with missing marker must STILL fail validation strictly
             val_sub = transaction_logic.validate_import_batch(
                 new_tx,
