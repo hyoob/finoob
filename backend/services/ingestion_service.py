@@ -6,8 +6,34 @@ import pandas as pd
 import config
 
 
-def _deduplicate_and_categorize(df, table_id, account_id, category_data):
-    """Shared pipeline: compares normalized df against latest BigQuery transaction and categorizes new rows."""
+def _compute_effective_booked_balance(live_bank_balance, pending_summary=None):
+    """Extracts the booked live bank balance, adjusting intraday ITAV/ITBD balances for pending holds."""
+    if isinstance(live_bank_balance, dict):
+        amt = live_bank_balance.get("amount")
+        btype = live_bank_balance.get("type")
+    elif isinstance(live_bank_balance, (int, float)):
+        amt = float(live_bank_balance)
+        btype = None
+    else:
+        return None
+    if amt is None:
+        return None
+    pending_net = round(float((pending_summary or {}).get("net_change") or 0.0), 2)
+    pending_count = int((pending_summary or {}).get("count") or 0)
+    if btype in ("ITAV", "ITBD") and pending_count > 0:
+        return round(float(amt) - pending_net, 2)
+    return round(float(amt), 2)
+
+
+def _deduplicate_and_categorize(
+    df,
+    table_id,
+    account_id,
+    category_data,
+    live_bank_balance=None,
+    pending_summary=None,
+):
+    """Shared pipeline: compares normalized df against latest DB transaction and categorizes new rows."""
     rows = db_client.run_query(queries.get_latest_transaction_query(table_id, account_id))
     latest_bq_tx = rows[0] if rows else None
 
@@ -19,9 +45,21 @@ def _deduplicate_and_categorize(df, table_id, account_id, category_data):
         )
     else:
         new_transactions = df.copy()
-        if "balance" not in new_transactions.columns and not new_transactions.empty:
-            new_transactions["balance"] = (new_transactions["credit"] - new_transactions["debit"]).cumsum()
-        warning = "No prior transactions found for this account. Keeping all rows."
+        has_bal = (
+            "balance" in new_transactions.columns
+            and not new_transactions.empty
+            and new_transactions["balance"].notna().any()
+        )
+        if not has_bal and not new_transactions.empty:
+            net_series = (
+                pd.to_numeric(new_transactions["credit"], errors="coerce").fillna(0.0)
+                - pd.to_numeric(new_transactions["debit"], errors="coerce").fillna(0.0)
+            )
+            eff_live = _compute_effective_booked_balance(live_bank_balance, pending_summary)
+            opening_bal = round(eff_live - float(net_series.sum()), 2) if eff_live is not None else 0.0
+            new_transactions["balance"] = (opening_bal + net_series.cumsum()).round(2)
+        # First import for a brand-new account: no prior marker exists, so do not flag a missing-marker warning
+        warning = None
         latest_bq_date = None
 
     if not new_transactions.empty:
@@ -79,12 +117,19 @@ def process_api_transaction_sync(account_id, table_id, category_data, lookback_d
     raw_txs = enable_banking_client.fetch_raw_transactions(account_uid, date_from=date_from)
     bank = account_logic.get_bank_from_account(account_data, account_id)
     df = enable_banking_client.normalize_transactions(raw_txs, bank=bank)
+    live_bank_balance = enable_banking_client.fetch_booked_balance(account_uid) if latest_bq_tx is None else None
+    pending_summary = enable_banking_client.calculate_pending_summary(raw_txs) if latest_bq_tx is None else None
 
     if df.empty:
         return df, None, (pd.to_datetime(latest_bq_tx["date"]) if latest_bq_tx else None), df
 
     new_transactions, warning, latest_bq_date = _deduplicate_and_categorize(
-        df, table_id, account_id, category_data
+        df,
+        table_id,
+        account_id,
+        category_data,
+        live_bank_balance=live_bank_balance,
+        pending_summary=pending_summary,
     )
     return new_transactions, warning, latest_bq_date, df
 
@@ -287,6 +332,8 @@ def process_multi_account_api_sync(
             raw_txs = enable_banking_client.fetch_raw_transactions(account_uid, date_from=date_from)
             bank = account_logic.get_bank_from_account(account_data, acc_id)
             raw_df = enable_banking_client.normalize_transactions(raw_txs, bank=bank)
+            live_bank_balance = enable_banking_client.fetch_booked_balance(account_uid)
+            pending_summary = enable_banking_client.calculate_pending_summary(raw_txs)
 
             if raw_df.empty:
                 new_tx = raw_df.copy()
@@ -294,7 +341,12 @@ def process_multi_account_api_sync(
                 latest_dt = pd.to_datetime(latest_bq_tx["date"]) if latest_bq_tx and latest_bq_tx.get("date") else None
             else:
                 new_tx, warn, latest_dt = _deduplicate_and_categorize(
-                    raw_df, table_id, acc_id, category_data
+                    raw_df,
+                    table_id,
+                    acc_id,
+                    category_data,
+                    live_bank_balance=live_bank_balance,
+                    pending_summary=pending_summary,
                 )
 
             if not new_tx.empty:
@@ -302,8 +354,6 @@ def process_multi_account_api_sync(
                 new_tx.insert(0, "account", acc_name)
                 new_tx.insert(0, "account_id", acc_id)
 
-            live_bank_balance = enable_banking_client.fetch_booked_balance(account_uid)
-            pending_summary = enable_banking_client.calculate_pending_summary(raw_txs)
             validation = transaction_logic.validate_import_batch(
                 new_tx,
                 latest_bq_tx=latest_bq_tx,

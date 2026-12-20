@@ -208,6 +208,59 @@ class TestFamilyMode(unittest.TestCase):
             self.assertTrue(s1["module_mortgage"])
             self.assertEqual(i18n.t("nav.dashboard"), "Dashboard")
 
+    def test_07_initial_import_balance_calibration(self):
+        import pandas as pd
+        from backend.domain import transaction_logic
+        from backend.services import ingestion_service
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "finoob_init_import.duckdb")
+            duckdb_schema.init_empty_db(db_p, language="fr")
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="u_init", db_path=db_p)
+            )
+            ok_acc, _ = accounts_service.create_and_link_open_banking_account("Checking", "TestBank", "uid-init")
+            self.assertTrue(ok_acc)
+            acc_id = next(iter(accounts_service.get_linked_open_banking_accounts().keys()))
+
+            raw_df = pd.DataFrame(
+                [
+                    {"date": pd.Timestamp("2026-11-01"), "debit": 300.0, "credit": 0.0, "description": "Rent"},
+                    {"date": pd.Timestamp("2026-11-10"), "debit": 150.0, "credit": 0.0, "description": "Groceries"},
+                ]
+            )
+            live_bal = {"amount": 1000.0, "type": "XPCD"}
+            new_tx, warn, _ = ingestion_service._deduplicate_and_categorize(
+                raw_df,
+                config.get_table_id(),
+                acc_id,
+                {},
+                live_bank_balance=live_bal,
+            )
+            self.assertIsNone(warn)
+            self.assertAlmostEqual(float(new_tx.iloc[0]["balance"]), 1150.0, places=2)
+            self.assertAlmostEqual(float(new_tx.iloc[-1]["balance"]), 1000.0, places=2)
+
+            val = transaction_logic.validate_import_batch(
+                new_tx,
+                latest_bq_tx=None,
+                live_bank_balance=live_bal,
+                marker_warning=warn,
+            )
+            self.assertTrue(val["all_passed"], f"Unexpected issues: {val['issues']}")
+            self.assertEqual(val["issues"], [])
+            self.assertAlmostEqual(val["start_balance"], 1450.0, places=2)
+
+            # Subsequent import with missing marker must STILL fail validation strictly
+            val_sub = transaction_logic.validate_import_batch(
+                new_tx,
+                latest_bq_tx={"balance": 500.0},
+                live_bank_balance=live_bal,
+                marker_warning="Marker not found.",
+            )
+            self.assertFalse(val_sub["all_passed"])
+            self.assertTrue(any("Handshake Marker Missing" in i for i in val_sub["issues"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

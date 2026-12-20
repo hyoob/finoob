@@ -327,6 +327,19 @@ def validate_import_batch(
     # Filter out pure 'Info' rows (debit == 0 and credit == 0)
     valid_rows = work_df[(work_df["debit"] != 0) | (work_df["credit"] != 0)].copy()
 
+    # On a first-ever import (no prior transactions in DB), infer opening balance
+    # before Row 1 from Row 1's calibrated/statement balance instead of assuming 0.00 €
+    is_initial_import = latest_bq_tx is None
+    if (
+        is_initial_import
+        and not valid_rows.empty
+        and "balance" in valid_rows.columns
+        and pd.notna(valid_rows.iloc[0]["balance"])
+    ):
+        r0_bal = round(float(valid_rows.iloc[0]["balance"]), 2)
+        r0_net = round(float(valid_rows.iloc[0]["credit"]) - float(valid_rows.iloc[0]["debit"]), 2)
+        start_balance = round(r0_bal - r0_net, 2)
+
     net_change = round(float((valid_rows["credit"] - valid_rows["debit"]).sum()), 2)
     expected_closing_balance = round(start_balance + net_change, 2)
 
@@ -335,8 +348,8 @@ def validate_import_batch(
     else:
         actual_closing_balance = expected_closing_balance
 
-    # Check 1: Marker Handshake
-    marker_found = marker_warning is None
+    # Check 1: Marker Handshake (not applicable on initial import when no prior DB rows exist)
+    marker_found = True if is_initial_import else (marker_warning is None)
 
     # Check 2: Boundary Balance Continuity
     continuity_diff = round(actual_closing_balance - expected_closing_balance, 2)
