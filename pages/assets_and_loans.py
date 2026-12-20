@@ -4,18 +4,115 @@ import streamlit as st
 import config
 import ui
 from backend.domain import assets_logic, stocks_logic
-from backend.infrastructure import db_client, queries
-from backend.infrastructure import stock_parsers
+from backend.infrastructure import db_client, pension_parsers, queries, stock_parsers
 from backend.services import assets_service, market_data_service, mortgage_service, stocks_service
 
-if "_assets_modules_reloaded_v1" not in st.session_state:
+if "_assets_modules_reloaded_v2" not in st.session_state:
     importlib.reload(config)
     importlib.reload(queries)
     importlib.reload(db_client)
+    importlib.reload(pension_parsers)
     importlib.reload(assets_logic)
     importlib.reload(assets_service)
     importlib.reload(ui)
-    st.session_state["_assets_modules_reloaded_v1"] = True
+    st.session_state["_assets_modules_reloaded_v2"] = True
+
+
+@st.fragment
+def _render_pension_retirement_simulator_fragment(pen_kpis: dict):
+    """Isolated fragment for interactive retirement projection without jumping tabs."""
+    default_mo = round(float(pen_kpis.get("current_monthly_contribution") or 1000.0), 0)
+    if default_mo <= 0:
+        default_mo = 1000.0
+    start_bal = float(pen_kpis.get("current_balance") or 0.0)
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        years_to_ret = st.slider(
+            "Years to Retirement",
+            min_value=5,
+            max_value=40,
+            value=25,
+            step=1,
+            key="pen_sim_years",
+        )
+    with c2:
+        mo_contrib = st.number_input(
+            "Monthly Contribution (€)",
+            min_value=0.0,
+            max_value=20000.0,
+            value=float(default_mo),
+            step=50.0,
+            help="Total monthly inflow (Employee + Employer Match). Pre-filled from your latest monthly deposit.",
+            key="pen_sim_mo_contrib",
+        )
+    with c3:
+        exp_return = st.number_input(
+            "Expected Return (%/yr)",
+            min_value=0.0,
+            max_value=15.0,
+            value=7.0,
+            step=0.5,
+            key="pen_sim_return",
+        )
+    with c4:
+        inflation_pct = st.number_input(
+            "Inflation (%/yr)",
+            min_value=0.0,
+            max_value=8.0,
+            value=2.0,
+            step=0.5,
+            help="Used to discount future values into today's purchasing power.",
+            key="pen_sim_inflation",
+        )
+    with c5:
+        swr_pct = st.number_input(
+            "Withdrawal Rate (%/yr)",
+            min_value=2.0,
+            max_value=8.0,
+            value=4.0,
+            step=0.25,
+            help="Safe Withdrawal Rate (e.g. 4% rule) used to estimate monthly retirement income.",
+            key="pen_sim_swr",
+        )
+
+    proj_df, summary = assets_logic.project_pension_retirement(
+        current_balance=start_bal,
+        monthly_contribution=mo_contrib,
+        years_to_retire=years_to_ret,
+        annual_return_pct=exp_return,
+        inflation_pct=inflation_pct,
+        swr_pct=swr_pct,
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        f"Projected Pot ({summary['target_year']})",
+        f"€{summary['projected_nominal']:,.0f}",
+        delta=f"{summary['growth_share_pct']:.0f}% from compounding",
+        delta_color="off",
+    )
+    m2.metric(
+        "In Today's Euros (Real)",
+        f"€{summary['projected_real']:,.0f}",
+        delta=f"Discounted at {inflation_pct:.1f}%/yr",
+        delta_color="off",
+    )
+    m3.metric(
+        f"Est. Monthly Income ({swr_pct:g}%)",
+        f"€{summary['monthly_income_real']:,.0f}/mo",
+        delta=f"Nominal: €{summary['monthly_income_nominal']:,.0f}/mo",
+        delta_color="off",
+        help="Estimated gross monthly income in today's purchasing power at the selected withdrawal rate.",
+    )
+    m4.metric(
+        "Future Contributions",
+        f"€{summary['total_future_contributions']:,.0f}",
+        delta=f"Growth: +€{summary['total_compounding_growth']:,.0f}",
+        delta_color="off",
+    )
+
+    ui.render_pension_projection_chart(proj_df)
 
 ui.init_page("Assets & Investments")
 st.title("📈 Assets & Investments")
@@ -452,10 +549,33 @@ with tab_stocks:
 
 
 # =====================================================================
-# TAB 4: PENSION OVERVIEW (NATIVE DUCKDB TABLE + OPTIONAL GSHEET SYNC)
+# TAB 4: PENSION OVERVIEW (NATIVE DUCKDB TABLE + PORTAL CSV & GSHEET SYNC)
 # =====================================================================
 with tab_pension:
-    _, p_hdr2 = st.columns([3, 1])
+    try:
+        pension_monthly_df, pension_raw_df = assets_service.get_pension_overview_data(
+            config.PENSION_MONTHLY_VIEW_ID,
+            config.PENSION_RAW_TABLE_ID,
+        )
+    except Exception as e:
+        st.error(f"Error loading pension data: {e}")
+        st.stop()
+
+    pen_analytics = assets_logic.build_pension_analytics(pension_monthly_df, pension_raw_df)
+    pen_kpis = pen_analytics["kpis"]
+    pen_monthly_series = pen_analytics["monthly_df"]
+    pen_annual_df = pen_analytics["annual_df"]
+    pen_funds_df = pen_analytics["funds_df"]
+
+    p_hdr1, p_hdr2 = st.columns([3, 1])
+    with p_hdr1:
+        if pen_kpis.get("active_fund") and pen_kpis["active_fund"] != "—":
+            st.caption(
+                f"Active Fund: **{pen_kpis['active_fund']}** · "
+                f"NAV: **€{pen_kpis['latest_unit_price_eur']:.3f}** "
+                f"(Avg cost: €{pen_kpis['avg_unit_cost_eur']:.3f}, {pen_kpis['unit_price_gain_pct']:+.1f}%) · "
+                f"{pen_kpis['total_units']:,.2f} units"
+            )
     with p_hdr2:
         if st.button(
             "🔄 Sync from Google Sheet",
@@ -471,75 +591,121 @@ with tab_pension:
             else:
                 st.error(f"🚨 {msg}")
 
-    try:
-        pension_monthly_df, pension_raw_df = assets_service.get_pension_overview_data(
-            config.PENSION_MONTHLY_VIEW_ID,
-            config.PENSION_RAW_TABLE_ID,
-        )
-    except Exception as e:
-        st.error(f"Error loading pension data: {e}")
-        st.stop()
-
-    pen_kpis = assets_logic.calculate_pension_summary(pension_monthly_df, pension_raw_df)
-
-    r1, r2, r3, r4 = st.columns(4)
-    r1.metric(
-        "Current Pension Value",
-        f"{pen_kpis['current_balance']:,.0f} €",
-        delta=f"As of {pen_kpis['latest_month']}",
-        delta_color="off",
-    )
-    r2.metric(
-        "Total Regular Contributions",
-        f"{pen_kpis['total_contributions']:,.0f} €",
-    )
-    r3.metric(
-        "Investment Gain",
-        f"{pen_kpis['investment_gain']:+,.0f} €",
-        delta=f"{pen_kpis['investment_gain_pct']:+.1f}%",
-    )
-    r4.metric(
-        "Accumulated Units",
-        f"{pen_kpis['total_units']:,.2f}",
-        delta=f"Latest Price: {pen_kpis['latest_unit_price']:.2f}",
-        delta_color="off",
-    )
+    ui.render_pension_metrics(pen_kpis)
 
     st.divider()
-    st.markdown("#### 📅 Monthly Pension Balance & Contributions")
-    if pension_monthly_df.empty:
-        st.info("No pension monthly data available.")
-    else:
-        st.dataframe(
-            pension_monthly_df,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "month": st.column_config.DateColumn("Month", format="YYYY-MM-DD", width="small"),
-                "account": st.column_config.TextColumn("Account", width="small"),
-                "balance": st.column_config.NumberColumn("Pension Balance (€)", format="euro", step=0.01, width="medium"),
-                "total_contributions": st.column_config.NumberColumn(
-                    "Cumulative Regular Contributions (€)", format="euro", step=0.01, width="medium"
-                ),
-            },
+    ch1, ch2 = st.columns([1.2, 1.0])
+    with ch1:
+        st.markdown(
+            "#### 📈 Value Growth & Attribution",
+            help="Cumulative Employee Contributions, Employer Match, and Investment Gain with total Market Value line.",
         )
+        ui.render_pension_growth_chart(pen_monthly_series)
+    with ch2:
+        st.markdown(
+            "#### 📊 Fund Unit Price (NAV) vs. Avg Cost",
+            help="Monthly unit price (€/unit) compared against your cumulative weighted average purchase price. Vertical line marks a fund switch.",
+        )
+        ui.render_pension_nav_chart(pen_monthly_series, fund_switches=pen_kpis.get("fund_switches"))
 
-    with st.expander("✏️ Edit Raw Pension Contributions", expanded=False):
-        if pension_raw_df.empty:
-            st.info("No raw pension rows found.")
-        else:
-            edited_pension_df = st.data_editor(
-                pension_raw_df,
-                num_rows="dynamic",
-                use_container_width=True,
-                hide_index=True,
-                key="pension_raw_editor",
-            )
-            if st.button("💾 Save Pension Contributions & Refresh Net Worth", type="primary", key="save_pension_btn"):
-                with st.spinner("Saving pension contributions and refreshing Net Worth..."):
-                    ok, msg = assets_service.save_pension_raw_data(edited_pension_df)
-                if ok:
-                    st.session_state.assets_save_banner = f"🎉 {msg}"
-                    st.rerun()
-                else:
-                    st.error(f"🚨 {msg}")
+    st.divider()
+    st.markdown(
+        "#### 📆 Annual Pension Scorecard",
+        help="Year-by-year contributions, market gain/loss, ending balance, and Modified Dietz annual return.",
+    )
+    ui.render_pension_annual_scorecard(pen_annual_df, funds_df=pen_funds_df)
+
+    st.divider()
+    st.markdown(
+        "#### 🔮 Retirement Trajectory Simulator",
+        help="Compounds your current balance and ongoing monthly contributions into nominal and inflation-adjusted retirement projections.",
+    )
+    _render_pension_retirement_simulator_fragment(pen_kpis)
+
+    st.divider()
+    with st.expander("📥 Import Pension Portal Export (pension_provider CSV / Excel)", expanded=False):
+        pen_upload = st.file_uploader(
+            "Drop pension_provider portal transaction history export (CSV or Excel)",
+            type=["csv", "xlsx", "xls"],
+            key="pension_portal_uploader",
+            help="Automatically maps columns and skips duplicate rows already stored in DuckDB.",
+        )
+        if pen_upload is not None:
+            parsed_pen = pension_parsers.parse_pension_upload(pen_upload.getvalue(), filename=pen_upload.name)
+            for err in parsed_pen["errors"]:
+                st.warning(f"⚠️ {err}")
+            parsed_pen_df = parsed_pen["df"]
+            if parsed_pen_df is not None and not parsed_pen_df.empty:
+                st.success(
+                    f"✅ Parsed **{len(parsed_pen_df)}** row(s) "
+                    f"({parsed_pen_df['Effective_Date'].min()} → {parsed_pen_df['Effective_Date'].max()}, "
+                    f"€{parsed_pen_df['Amount'].sum():,.2f} net amount across {parsed_pen_df['Fund'].nunique()} fund(s))."
+                )
+                st.dataframe(parsed_pen_df.tail(6), use_container_width=True, hide_index=True)
+                if st.button(
+                    "🚀 Import New Rows & Refresh Net Worth",
+                    type="primary",
+                    key="commit_pension_import_btn",
+                ):
+                    with st.spinner("Importing new pension rows and refreshing Net Worth..."):
+                        ok, msg, _ = assets_service.import_pension_upload(parsed_pen_df)
+                    if ok:
+                        st.session_state.assets_save_banner = f"🎉 {msg}"
+                        st.rerun()
+                    else:
+                        st.error(f"🚨 {msg}")
+
+    with st.expander("📅 Monthly History & Raw Contributions Editor", expanded=False):
+        p_sub_monthly, p_sub_raw = st.tabs(["📊 Monthly Balances", "✏️ Edit Raw Rows"])
+        with p_sub_monthly:
+            if pen_monthly_series.empty:
+                st.info("No pension monthly data available.")
+            else:
+                st.dataframe(
+                    pen_monthly_series.sort_values("month", ascending=False),
+                    use_container_width=True,
+                    hide_index=True,
+                    column_order=[
+                        "month",
+                        "active_fund",
+                        "monthly_contrib",
+                        "total_contributions",
+                        "market_value",
+                        "investment_gain",
+                        "gain_pct",
+                        "unit_price_eur",
+                    ],
+                    column_config={
+                        "month": st.column_config.TextColumn("Month", width="small"),
+                        "active_fund": st.column_config.TextColumn("Fund", width="medium"),
+                        "monthly_contrib": st.column_config.NumberColumn("Added (€)", format="euro", step=1, width="small"),
+                        "total_contributions": st.column_config.NumberColumn("Cum. Contribs (€)", format="euro", step=1, width="small"),
+                        "market_value": st.column_config.NumberColumn("Balance (€)", format="euro", step=1, width="small"),
+                        "investment_gain": st.column_config.NumberColumn("Cum. Gain (€)", format="euro", step=1, width="small"),
+                        "gain_pct": st.column_config.NumberColumn("Gain %", format="%+.1f%%", width="small"),
+                        "unit_price_eur": st.column_config.NumberColumn("NAV (€)", format="€%.3f", width="small"),
+                    },
+                )
+        with p_sub_raw:
+            if pension_raw_df.empty:
+                st.info("No raw pension rows found.")
+            else:
+                edit_pen_df = pension_raw_df.copy()
+                for dcol in ("Effective_Date", "Processing_Date"):
+                    if dcol in edit_pen_df.columns:
+                        edit_pen_df[dcol] = pd.to_datetime(edit_pen_df[dcol], errors="coerce").dt.date
+                edited_pension_df = st.data_editor(
+                    edit_pen_df,
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    hide_index=True,
+                    key="pension_raw_editor",
+                )
+                if st.button("💾 Save Pension Contributions & Refresh Net Worth", type="primary", key="save_pension_btn"):
+                    with st.spinner("Saving pension contributions and refreshing Net Worth..."):
+                        ok, msg = assets_service.save_pension_raw_data(edited_pension_df)
+                    if ok:
+                        st.session_state.assets_save_banner = f"🎉 {msg}"
+                        st.rerun()
+                    else:
+                        st.error(f"🚨 {msg}")

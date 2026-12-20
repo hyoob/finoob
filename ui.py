@@ -2125,3 +2125,459 @@ def render_household_split_tab(split_data):
                 height=min(520, 38 * (len(cat_df) + 1) + 12),
                 column_config=c_col_cfg,
             )
+
+
+# ==============================================================================
+# PENSION OVERVIEW & RETIREMENT SIMULATOR RENDERING HELPERS
+# ==============================================================================
+def render_pension_metrics(kpis: dict):
+    """Renders concise 4-card headline KPIs for the Pension tab."""
+    if not kpis:
+        return
+
+    cur_bal = float(kpis.get("current_balance", 0.0) or 0.0)
+    tot_contrib = float(kpis.get("total_contributions", 0.0) or 0.0)
+    emp_c = float(kpis.get("employee_contributions", 0.0) or 0.0)
+    empr_c = float(kpis.get("employer_contributions", 0.0) or 0.0)
+    gain = float(kpis.get("investment_gain", 0.0) or 0.0)
+    gain_pct = float(kpis.get("investment_gain_pct", 0.0) or 0.0)
+    xirr = kpis.get("xirr_pct")
+    latest_dt = str(kpis.get("latest_date", kpis.get("latest_month", "—")))
+    active_fund = str(kpis.get("active_fund", "—"))
+    units = float(kpis.get("total_units", 0.0) or 0.0)
+    latest_p_eur = float(kpis.get("latest_unit_price_eur", 0.0) or 0.0)
+    avg_c_eur = float(kpis.get("avg_unit_cost_eur", 0.0) or 0.0)
+    mo_tot = float(kpis.get("current_monthly_contribution", 0.0) or 0.0)
+    mo_emp = float(kpis.get("current_monthly_employee", 0.0) or 0.0)
+    mo_empr = float(kpis.get("current_monthly_employer", 0.0) or 0.0)
+
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric(
+        "Current Pension Value",
+        f"€{cur_bal:,.0f}",
+        delta=f"As of {latest_dt}",
+        delta_color="off",
+        help=f"Active Fund: {active_fund} · {units:,.2f} units @ €{latest_p_eur:.3f}/unit (Avg cost: €{avg_c_eur:.3f}).",
+    )
+
+    xirr_str = f" · XIRR {xirr:.1f}%/yr" if xirr is not None else ""
+    r2.metric(
+        "Investment Gain",
+        f"{gain:+,.0f} €",
+        delta=f"{gain_pct:+.1f}%{xirr_str}",
+        delta_color="normal",
+        help="Cumulative market gain above total contributions. XIRR is the annualized money-weighted return across all monthly deposits.",
+    )
+
+    contrib_delta = (
+        f"Emp €{emp_c/1000.0:.1f}k · Match €{empr_c/1000.0:.1f}k"
+        if (emp_c > 0 or empr_c > 0)
+        else None
+    )
+    r3.metric(
+        "Total Contributions",
+        f"€{tot_contrib:,.0f}",
+        delta=contrib_delta,
+        delta_color="off",
+        help=f"Employee: €{emp_c:,.2f} | Employer Match: €{empr_c:,.2f}.",
+    )
+
+    mo_delta = f"€{mo_emp:,.0f} + €{mo_empr:,.0f} match" if (mo_emp > 0 or mo_empr > 0) else None
+    r4.metric(
+        "Monthly Run-Rate",
+        f"€{mo_tot:,.0f}/mo",
+        delta=mo_delta,
+        delta_color="off",
+        help=f"Latest monthly inflow (€{mo_tot * 12:,.0f}/yr annualized).",
+    )
+
+
+def render_pension_growth_chart(monthly_df: pd.DataFrame):
+    """
+    Renders a stacked bar chart of Pension Value Attribution (Employee Contributions,
+    Employer Match, Investment Gain) with a total Market Value line overlay.
+    """
+    if monthly_df is None or monthly_df.empty:
+        st.info("No monthly pension history available.")
+        return
+
+    work = monthly_df.copy().sort_values("month", ascending=True).reset_index(drop=True)
+    work["month_label"] = pd.to_datetime(work["month"] + "-01").dt.strftime("%b %Y")
+    work["month_sort"] = work["month"].str.replace("-", "").astype(int)
+
+    rows = []
+    for _, r in work.iterrows():
+        emp_v = float(r.get("employee_cum", 0.0) or 0.0)
+        empr_v = float(r.get("employer_cum", 0.0) or 0.0)
+        gain_v = float(r.get("investment_gain", 0.0) or 0.0)
+        mkt_v = float(r.get("market_value", 0.0) or 0.0)
+        tot_c = float(r.get("total_contributions", 0.0) or 0.0)
+        shared = {
+            "month": str(r["month"]),
+            "month_sort": int(r["month_sort"]),
+            "month_label": str(r["month_label"]),
+            "market_value": round(mkt_v),
+            "total_contributions": round(tot_c),
+            "employee_cum": round(emp_v),
+            "employer_cum": round(empr_v),
+            "investment_gain": round(gain_v),
+        }
+        for series_name, order_idx, val in [
+            ("Employee Contributions", 1, max(0.0, emp_v)),
+            ("Employer Match", 2, max(0.0, empr_v)),
+            ("Investment Gain", 3, max(0.0, gain_v)),
+        ]:
+            rows.append({**shared, "series": series_name, "stack_order": order_idx, "amount": round(val)})
+
+    domain = ["Market Value", "Employee Contributions", "Employer Match", "Investment Gain"]
+    colors = ["#e52592", "#3b82f6", "#10b981", "#f59e0b"]
+    x_enc = {
+        "field": "month_label",
+        "type": "nominal",
+        "sort": {"field": "month_sort", "op": "min", "order": "ascending"},
+        "title": None,
+        "axis": {"labelAngle": 0, "labelOverlap": "greedy", "labelPadding": 8},
+    }
+    tooltips = [
+        {"field": "month_label", "type": "nominal", "title": "Month"},
+        {"field": "market_value", "type": "quantitative", "title": "Market Value (€)", "format": ",.0f"},
+        {"field": "total_contributions", "type": "quantitative", "title": "Total Contributions (€)", "format": ",.0f"},
+        {"field": "employee_cum", "type": "quantitative", "title": "Employee (€)", "format": ",.0f"},
+        {"field": "employer_cum", "type": "quantitative", "title": "Employer Match (€)", "format": ",.0f"},
+        {"field": "investment_gain", "type": "quantitative", "title": "Investment Gain (€)", "format": "+,.0f"},
+    ]
+
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "layer": [
+            {
+                "data": {"values": rows},
+                "mark": {"type": "bar"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {
+                        "field": "amount",
+                        "type": "quantitative",
+                        "stack": "zero",
+                        "title": None,
+                        "axis": {"format": ",.0f", "minExtent": 55},
+                    },
+                    "color": {
+                        "field": "series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                        "legend": {"orient": "top", "direction": "horizontal", "title": None},
+                    },
+                    "order": {"field": "stack_order", "type": "quantitative", "sort": "ascending"},
+                    "tooltip": tooltips,
+                },
+            },
+            {
+                "data": {"values": rows},
+                "transform": [
+                    {"filter": "datum.stack_order === 1"},
+                    {"calculate": "'Market Value'", "as": "mv_series"},
+                ],
+                "mark": {"type": "line", "strokeWidth": 2.5, "color": "#e52592"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {"field": "market_value", "type": "quantitative"},
+                    "color": {
+                        "field": "mv_series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                    },
+                    "tooltip": tooltips,
+                },
+            },
+        ],
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+
+
+def render_pension_nav_chart(monthly_df: pd.DataFrame, fund_switches: list | None = None):
+    """
+    Renders Fund Unit Price (NAV €/unit) vs. Weighted Avg Purchase Cost (€/unit),
+    annotating any fund realignment switch dates.
+    """
+    if monthly_df is None or monthly_df.empty:
+        st.info("No unit price history available.")
+        return
+
+    work = monthly_df.copy().sort_values("month", ascending=True).reset_index(drop=True)
+    work["month_label"] = pd.to_datetime(work["month"] + "-01").dt.strftime("%b %Y")
+    work["month_sort"] = work["month"].str.replace("-", "").astype(int)
+
+    line_rows = []
+    for _, r in work.iterrows():
+        up = float(r.get("unit_price_eur", 0.0) or 0.0)
+        ac = float(r.get("avg_cost_eur", 0.0) or 0.0)
+        base = {
+            "month": str(r["month"]),
+            "month_sort": int(r["month_sort"]),
+            "month_label": str(r["month_label"]),
+            "active_fund": str(r.get("active_fund", "")),
+            "unit_price_eur": round(up, 3),
+            "avg_cost_eur": round(ac, 3),
+        }
+        line_rows.append({**base, "metric": "Unit Price (NAV)", "price_eur": round(up, 3)})
+        line_rows.append({**base, "metric": "Avg Cost Basis", "price_eur": round(ac, 3)})
+
+    x_enc = {
+        "field": "month_label",
+        "type": "nominal",
+        "sort": {"field": "month_sort", "op": "min", "order": "ascending"},
+        "title": None,
+        "axis": {"labelAngle": 0, "labelOverlap": "greedy", "labelPadding": 8},
+    }
+    tooltips = [
+        {"field": "month_label", "type": "nominal", "title": "Month"},
+        {"field": "active_fund", "type": "nominal", "title": "Fund"},
+        {"field": "unit_price_eur", "type": "quantitative", "title": "Unit Price (€)", "format": ".3f"},
+        {"field": "avg_cost_eur", "type": "quantitative", "title": "Avg Cost (€)", "format": ".3f"},
+    ]
+
+    layers = [
+        {
+            "data": {"values": line_rows},
+            "mark": {"type": "line", "strokeWidth": 2.5},
+            "encoding": {
+                "x": x_enc,
+                "y": {
+                    "field": "price_eur",
+                    "type": "quantitative",
+                    "title": "€ / Unit",
+                    "scale": {"zero": False},
+                    "axis": {"format": ".2f"},
+                },
+                "color": {
+                    "field": "metric",
+                    "type": "nominal",
+                    "scale": {
+                        "domain": ["Unit Price (NAV)", "Avg Cost Basis"],
+                        "range": ["#3b82f6", "#94a3b8"],
+                    },
+                    "legend": {"orient": "top", "direction": "horizontal", "title": None},
+                },
+                "strokeDash": {
+                    "field": "metric",
+                    "type": "nominal",
+                    "scale": {
+                        "domain": ["Unit Price (NAV)", "Avg Cost Basis"],
+                        "range": [[1, 0], [5, 3]],
+                    },
+                    "legend": None,
+                },
+                "tooltip": tooltips,
+            },
+        }
+    ]
+
+    if fund_switches:
+        sw_rows = []
+        for sw in fund_switches:
+            m_str = sw.get("month")
+            if m_str in set(work["month"].tolist()):
+                m_lbl = pd.to_datetime(m_str + "-01").strftime("%b %Y")
+                sw_rows.append(
+                    {
+                        "month_label": m_lbl,
+                        "switch_note": f"Switch: {sw.get('from_fund')} → {sw.get('to_fund')} (€{sw.get('amount', 0):,.0f})",
+                    }
+                )
+        if sw_rows:
+            layers.append(
+                {
+                    "data": {"values": sw_rows},
+                    "mark": {"type": "rule", "color": "#f59e0b", "strokeDash": [4, 4], "strokeWidth": 1.8},
+                    "encoding": {
+                        "x": {"field": "month_label", "type": "nominal"},
+                        "tooltip": [{"field": "switch_note", "type": "nominal", "title": "Fund Event"}],
+                    },
+                }
+            )
+
+    st.vega_lite_chart(
+        spec={"height": 340, "view": {"stroke": "transparent"}, "layer": layers},
+        use_container_width=True,
+    )
+
+
+def render_pension_annual_scorecard(annual_df: pd.DataFrame, funds_df: pd.DataFrame | None = None):
+    """Renders the Annual Pension Scorecard with green/red gain styling and active/historical fund summary."""
+    if annual_df is None or annual_df.empty:
+        st.info("No annual pension history available.")
+        return
+
+    def _pos_neg_css(val):
+        try:
+            if pd.notna(val):
+                fval = float(val)
+                if fval > 0:
+                    return "color: #22c55e; font-weight: 600"
+                if fval < 0:
+                    return "color: #ef4444; font-weight: 600"
+        except Exception:
+            pass
+        return ""
+
+    cols = [
+        "year",
+        "employee_contrib",
+        "employer_contrib",
+        "total_contrib",
+        "yoy_market_gain",
+        "eoy_balance",
+        "annual_return_pct",
+        "eoy_unit_price_eur",
+    ]
+    view_df = annual_df[[c for c in cols if c in annual_df.columns]].copy()
+    styled = (
+        view_df.style.map(_pos_neg_css, subset=["yoy_market_gain", "annual_return_pct"])
+        .format(
+            {
+                "employee_contrib": lambda v: f"€{round(float(v)):,.0f}",
+                "employer_contrib": lambda v: f"€{round(float(v)):,.0f}",
+                "total_contrib": lambda v: f"€{round(float(v)):,.0f}",
+                "yoy_market_gain": lambda v: f"{round(float(v)):+,.0f} €",
+                "eoy_balance": lambda v: f"€{round(float(v)):,.0f}",
+                "annual_return_pct": lambda v: f"{float(v):+.1f}%",
+                "eoy_unit_price_eur": lambda v: f"€{float(v):.3f}",
+            }
+        )
+    )
+    st.dataframe(
+        styled,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "year": st.column_config.TextColumn("Year", width="small"),
+            "employee_contrib": st.column_config.NumberColumn("Employee", width="small"),
+            "employer_contrib": st.column_config.NumberColumn("Employer Match", width="small"),
+            "total_contrib": st.column_config.NumberColumn("Total Added", width="small"),
+            "yoy_market_gain": st.column_config.NumberColumn("Market Gain / Loss", width="small"),
+            "eoy_balance": st.column_config.NumberColumn("EOY Balance", width="small"),
+            "annual_return_pct": st.column_config.NumberColumn(
+                "Annual Return",
+                help="Modified Dietz return: Market Gain / (Start Balance + 0.5 × Annual Contributions).",
+                width="small",
+            ),
+            "eoy_unit_price_eur": st.column_config.NumberColumn("EOY NAV", width="small"),
+        },
+    )
+
+    if funds_df is not None and not funds_df.empty:
+        with st.expander("🏦 Fund Holdings & Switch History", expanded=False):
+            st.dataframe(
+                funds_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "fund": st.column_config.TextColumn("Fund", width="large"),
+                    "status": st.column_config.TextColumn("Status", width="small"),
+                    "units_held": st.column_config.NumberColumn("Units Held", format="%.2f", width="small"),
+                    "latest_price_eur": st.column_config.NumberColumn("Latest NAV (€)", format="€%.3f", width="small"),
+                    "current_value": st.column_config.NumberColumn("Current Value (€)", format="euro", step=1, width="small"),
+                    "direct_contributions": st.column_config.NumberColumn("Direct Contribs (€)", format="euro", step=1, width="small"),
+                    "first_date": st.column_config.TextColumn("First Date", width="small"),
+                    "last_date": st.column_config.TextColumn("Last Date", width="small"),
+                },
+            )
+
+
+def render_pension_projection_chart(proj_df: pd.DataFrame):
+    """
+    Renders a stacked bar chart of projected pension pot (Starting Balance + Future Contributions
+    + Compounding Growth) with an Inflation-Adjusted (Today's €) line overlay.
+    """
+    if proj_df is None or proj_df.empty:
+        st.info("No projection data available.")
+        return
+
+    rows = []
+    for _, r in proj_df.iterrows():
+        yr = int(r["calendar_year"])
+        shared = {
+            "year": str(yr),
+            "year_num": yr,
+            "nominal_value": round(float(r["nominal_value"])),
+            "real_value": round(float(r["real_value"])),
+            "starting_balance": round(float(r["starting_balance"])),
+            "future_contributions": round(float(r["future_contributions"])),
+            "compounding_growth": round(float(r["compounding_growth"])),
+            "monthly_income_real": round(float(r["monthly_income_real"])),
+        }
+        for s_name, order_idx, amt in [
+            ("Starting Balance", 1, shared["starting_balance"]),
+            ("Future Contributions", 2, shared["future_contributions"]),
+            ("Compounding Growth", 3, shared["compounding_growth"]),
+        ]:
+            rows.append({**shared, "series": s_name, "stack_order": order_idx, "amount": amt})
+
+    domain = ["Today's € (Real Value)", "Starting Balance", "Future Contributions", "Compounding Growth"]
+    colors = ["#e52592", "#3b82f6", "#10b981", "#f59e0b"]
+    x_enc = {
+        "field": "year",
+        "type": "nominal",
+        "sort": {"field": "year_num", "op": "min", "order": "ascending"},
+        "title": None,
+        "axis": {"labelAngle": 0, "labelOverlap": "greedy"},
+    }
+    tooltips = [
+        {"field": "year", "type": "nominal", "title": "Year"},
+        {"field": "nominal_value", "type": "quantitative", "title": "Projected Nominal (€)", "format": ",.0f"},
+        {"field": "real_value", "type": "quantitative", "title": "Today's € (Real)", "format": ",.0f"},
+        {"field": "monthly_income_real", "type": "quantitative", "title": "Est. Monthly Income (Today's €)", "format": ",.0f"},
+        {"field": "future_contributions", "type": "quantitative", "title": "Future Contributions (€)", "format": ",.0f"},
+        {"field": "compounding_growth", "type": "quantitative", "title": "Compounding Growth (€)", "format": ",.0f"},
+    ]
+
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "layer": [
+            {
+                "data": {"values": rows},
+                "mark": {"type": "bar"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {
+                        "field": "amount",
+                        "type": "quantitative",
+                        "stack": "zero",
+                        "title": None,
+                        "axis": {"format": ",.0f", "minExtent": 60},
+                    },
+                    "color": {
+                        "field": "series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                        "legend": {"orient": "top", "direction": "horizontal", "title": None},
+                    },
+                    "order": {"field": "stack_order", "type": "quantitative", "sort": "ascending"},
+                    "tooltip": tooltips,
+                },
+            },
+            {
+                "data": {"values": rows},
+                "transform": [
+                    {"filter": "datum.stack_order === 1"},
+                    {"calculate": "'Today\\'s € (Real Value)'", "as": "real_series"},
+                ],
+                "mark": {"type": "line", "strokeWidth": 2.5, "strokeDash": [5, 3], "point": True, "color": "#e52592"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {"field": "real_value", "type": "quantitative"},
+                    "color": {
+                        "field": "real_series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                    },
+                    "tooltip": tooltips,
+                },
+            },
+        ],
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+

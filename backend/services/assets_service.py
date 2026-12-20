@@ -115,3 +115,11 @@ def sync_pension_from_google_sheet() -> tuple[bool, str]:
     if ok:
         st.cache_data.clear()
     return ok, msg
+
+
+def import_pension_upload(parsed_df: pd.DataFrame) -> tuple[bool, str, dict]:
+    """Merges parsed CSV/Excel pension rows into DuckDB with deduplication and refreshes Net Worth."""
+    ok, msg, stats = db_client.import_pension_rows(parsed_df)
+    if ok:
+        st.cache_data.clear()
+    return ok, msg, stats

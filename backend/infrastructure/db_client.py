@@ -135,6 +135,7 @@ REASON_TO_BQ_TABLES = {
     "refresh_net_worth": ["reporting.table_net_worth"],
     "save_stocks": ["assets.stocks", "reporting.table_net_worth"],
     "save_pension": ["reporting.table_net_worth"],
+    "import_pension": ["reporting.table_net_worth"],
     "sync_stocks_gsheet": ["assets.stocks", "reporting.table_net_worth"],
     "import_stock_vests": ["assets.stock_vests", "assets.stocks", "reporting.table_net_worth"],
     "import_stock_unvested": ["assets.stock_unvested", "assets.stocks", "reporting.table_net_worth"],
@@ -1245,6 +1246,111 @@ def save_pension_table(pension_df: pd.DataFrame) -> tuple[bool, str]:
         return True, f"Saved {len(df_to_load)} pension row(s) and refreshed Net Worth."
     except Exception as e:
         return False, str(e)
+
+
+def import_pension_rows(new_df: pd.DataFrame) -> tuple[bool, str, dict]:
+    """
+    Merges newly uploaded pension transaction rows into `assets.raw_pension_gsheet` with
+    automatic deduplication, refreshes Net Worth, and triggers a cloud backup.
+    Returns `(ok, message, stats_dict)`.
+    """
+    _ensure_db_files()
+    db_path = config.get_duckdb_path()
+    if new_df is None or new_df.empty:
+        return False, "No valid pension rows found in upload.", {}
+
+    def _row_key(r) -> tuple:
+        eff = pd.to_datetime(r.get("Effective_Date"), errors="coerce")
+        eff_str = str(eff.date()) if pd.notna(eff) else ""
+        return (
+            eff_str,
+            str(r.get("Transaction_Type") or "").strip().lower(),
+            str(r.get("Contribution_Type") or "").strip().lower(),
+            str(r.get("Fund") or "").strip().lower(),
+            round(float(pd.to_numeric(r.get("Units"), errors="coerce") or 0.0), 4),
+            round(float(pd.to_numeric(r.get("Amount"), errors="coerce") or 0.0), 2),
+        )
+
+    try:
+        with _DB_LOCK:
+            con = duckdb.connect(db_path)
+            try:
+                existing_df = con.execute("SELECT * FROM assets.raw_pension_gsheet").df()
+                existing_keys = set()
+                if not existing_df.empty:
+                    for _, er in existing_df.iterrows():
+                        existing_keys.add(_row_key(er))
+
+                # Inherit Member_Reference_Number / Member_Name defaults if missing in upload
+                default_ref = None
+                default_name = None
+                if not existing_df.empty:
+                    if "Member_Reference_Number" in existing_df.columns:
+                        refs = existing_df["Member_Reference_Number"].dropna()
+                        if not refs.empty:
+                            default_ref = int(refs.iloc[-1])
+                    if "Member_Name" in existing_df.columns:
+                        names = existing_df["Member_Name"].dropna()
+                        if not names.empty:
+                            default_name = str(names.iloc[-1])
+
+                to_append = []
+                skipped = 0
+                for _, nr in new_df.iterrows():
+                    rk = _row_key(nr)
+                    if rk in existing_keys:
+                        skipped += 1
+                        continue
+                    existing_keys.add(rk)
+                    row_d = dict(nr)
+                    if pd.isna(row_d.get("Member_Reference_Number")) and default_ref is not None:
+                        row_d["Member_Reference_Number"] = default_ref
+                    if (not row_d.get("Member_Name") or pd.isna(row_d.get("Member_Name"))) and default_name is not None:
+                        row_d["Member_Name"] = default_name
+                    to_append.append(row_d)
+
+                if not to_append:
+                    return (
+                        True,
+                        f"All {skipped} uploaded row(s) already exist — nothing new to import.",
+                        {"inserted": 0, "skipped": skipped, "total": len(existing_df)},
+                    )
+
+                add_df = pd.DataFrame(to_append)
+                combined_df = pd.concat([existing_df, add_df], ignore_index=True)
+
+                for dt_col in ["Effective_Date", "Processing_Date"]:
+                    if dt_col in combined_df.columns:
+                        combined_df[dt_col] = pd.to_datetime(combined_df[dt_col], errors="coerce").dt.date
+                for num_col in ["Units", "Amount", "Price"]:
+                    if num_col in combined_df.columns:
+                        combined_df[num_col] = pd.to_numeric(combined_df[num_col], errors="coerce").fillna(0.0).astype(float)
+                if "Member_Reference_Number" in combined_df.columns:
+                    combined_df["Member_Reference_Number"] = pd.to_numeric(
+                        combined_df["Member_Reference_Number"], errors="coerce"
+                    ).astype("Int64")
+
+                combined_df = combined_df.sort_values(
+                    ["Effective_Date", "Fund", "Contribution_Type"], ascending=True
+                ).reset_index(drop=True)
+
+                con.register("_tmp_pension_imp", combined_df)
+                con.execute("CREATE OR REPLACE TABLE assets.raw_pension_gsheet AS SELECT * FROM _tmp_pension_imp")
+                con.unregister("_tmp_pension_imp")
+                _refresh_mortgage_and_net_worth_in_con(con)
+                total_rows = len(combined_df)
+            finally:
+                con.close()
+
+        backup_prod_db_to_gcs(reason="import_pension", background=True)
+        stats = {"inserted": len(to_append), "skipped": skipped, "total": total_rows}
+        msg = (
+            f"Imported {len(to_append)} new pension row(s) "
+            f"({skipped} duplicate(s) skipped, {total_rows} total) and refreshed Net Worth."
+        )
+        return True, msg, stats
+    except Exception as e:
+        return False, str(e), {}
 
 
 def sync_stocks_from_gsheet() -> tuple[bool, str]:
