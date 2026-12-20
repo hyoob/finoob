@@ -1,0 +1,213 @@
+"""
+Automated verification suite for Finoob Family Mode (`FINOOB_MODE=family_gdrive`).
+Run with:
+    /home/hyoob/finoob/.venv/bin/python tests/test_family_mode.py
+"""
+
+import importlib
+import os
+import py_compile
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(ROOT)
+sys.path.insert(0, ROOT)
+os.environ["FINOOB_MODE"] = "family_gdrive"
+
+import duckdb
+import config
+
+importlib.reload(config)
+
+from backend import i18n
+from backend.infrastructure import (
+    db_client,
+    duckdb_schema,
+    gdrive_client,
+    google_auth,
+    storage_backend,
+    user_context,
+)
+from backend.services import accounts_service, dashboard_service, settings_service
+
+
+class TestFamilyMode(unittest.TestCase):
+    def tearDown(self):
+        user_context.clear_current_context()
+        storage_backend.register_family_hooks(None, None)
+
+    def test_01_py_compile_all_repo_files(self):
+        py_files = []
+        for dp, dn, fns in os.walk(ROOT):
+            dn[:] = [d for d in dn if d not in (".git", ".venv", "__pycache__", "data")]
+            for fn in fns:
+                if fn.endswith(".py"):
+                    py_files.append(os.path.join(dp, fn))
+        for p in py_files:
+            py_compile.compile(p, doraise=True)
+        self.assertGreater(len(py_files), 40)
+
+    def test_02_empty_db_bootstrap_fr_and_en_and_views(self):
+        with tempfile.TemporaryDirectory() as td:
+            for lang, expected_owner, expected_cat in [
+                ("fr", "Commun", "Courses & Alimentation"),
+                ("en", "Joint", "Groceries"),
+            ]:
+                db_p = os.path.join(td, f"fam_{lang}.duckdb")
+                duckdb_schema.init_empty_db(db_p, language=lang)
+                user_context.set_current_context(
+                    user_context.UserContext(mode="family_gdrive", user_id=f"u_{lang}", db_path=db_p)
+                )
+
+                for view_name in (
+                    "assets.view_loan_receivables",
+                    "assets.view_pension_monthly",
+                    "liabilities.view_mortgage_full_schedule",
+                    "reporting.view_net_worth",
+                    "reporting.table_net_worth",
+                    "reporting.view_monthly_finance",
+                    "reporting.view_yearly_finance",
+                    "reporting.view_yearly_net_worth_accounts",
+                ):
+                    rows = db_client.run_query(f"SELECT * FROM {view_name}")
+                    self.assertIsInstance(rows, list)
+
+                owners = db_client.run_query("SELECT owner_name FROM accounts.dim_owners")
+                self.assertEqual(owners[0]["owner_name"], expected_owner)
+                cats = {r["category"] for r in db_client.run_query("SELECT category FROM categories.dim_categories")}
+                self.assertIn(expected_cat, cats)
+
+                bundle = dashboard_service.load_dashboard_analytics_bundle(
+                    monthly_view_id=config.MONTHLY_FINANCE_VIEW_ID,
+                    yearly_view_id=config.YEARLY_FINANCE_VIEW_ID,
+                    nw_table_id=config.NET_WORTH_TABLE_ID,
+                    tx_table_id=config.get_table_id(),
+                    accounts_table_id=config.ACCOUNTS_TABLE_ID,
+                    stocks_table_id=config.STOCKS_TABLE_ID,
+                    mortgage_schedule_view_id=config.MORTGAGE_SCHEDULE_VIEW_ID,
+                )
+                self.assertTrue(bundle["monthly_df"].empty)
+
+    def test_03_property_without_mortgage_appears_in_net_worth(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "prop_only.duckdb")
+            duckdb_schema.init_empty_db(db_p, language="fr")
+            con = duckdb.connect(db_p)
+            con.execute("INSERT INTO assets.dim_property_assets VALUES ('Appartement', DATE '2026-01-10', 250000.0)")
+            con.close()
+
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="u_prop", db_path=db_p)
+            )
+            ok, err = db_client.update_net_worth_table()
+            self.assertTrue(ok, err)
+            nw = db_client.run_query("SELECT wealth_source, closing_balance FROM reporting.table_net_worth")
+            self.assertTrue(any(r["wealth_source"] == "Appartement" and r["closing_balance"] == 250000.0 for r in nw))
+
+    def test_04_multi_user_isolation_and_duckdb_sandbox(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_a = os.path.join(td, "a.duckdb")
+            db_b = os.path.join(td, "b.duckdb")
+            duckdb_schema.init_empty_db(db_a, language="en")
+            duckdb_schema.init_empty_db(db_b, language="fr")
+
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="user_a", db_path=db_a)
+            )
+            ok_a, _ = accounts_service.create_and_link_open_banking_account("Account A", "BankA", "uid-a")
+            self.assertTrue(ok_a)
+            scope_a = config.get_cache_scope()
+
+            # Verify enable_external_access=false blocks host file reads
+            with self.assertRaises(Exception):
+                db_client.run_query("SELECT * FROM read_csv_auto('/etc/hosts')")
+
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="user_b", db_path=db_b)
+            )
+            scope_b = config.get_cache_scope()
+            self.assertNotEqual(scope_a, scope_b)
+            accs_b = accounts_service.get_dim_accounts_df(config.ACCOUNTS_TABLE_ID)
+            self.assertTrue(accs_b.empty)
+
+    def test_05_cookie_hmac_oauth_state_and_conflict_detection(self):
+        secret = b"unit-test-secret-key"
+        token = google_auth._sign_sid("sid_abc123", secret)
+        self.assertEqual(google_auth._verify_cookie_token(token, secret), "sid_abc123")
+        self.assertIsNone(google_auth._verify_cookie_token(token + "tamper", secret))
+
+        st_val = google_auth._create_oauth_state()
+        self.assertTrue(st_val.startswith("gauth:"))
+        self.assertTrue(google_auth._consume_oauth_state(st_val))
+        # Replay must be rejected
+        self.assertFalse(google_auth._consume_oauth_state(st_val))
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "conflict.duckdb")
+            duckdb_schema.init_empty_db(db_p, language="fr")
+            sess = google_auth.FamilySession(
+                sid="sid_conflict",
+                user_id="u_c",
+                email="test@example.com",
+                display_name="Test",
+                access_token="tok",
+                refresh_token="ref",
+                token_expires_at=9999999999.0,
+                db_path=db_p,
+                drive_folder_id="fld1",
+                drive_file_id="file1",
+                drive_revision_id="rev_1",
+            )
+            with mock.patch.object(
+                gdrive_client,
+                "get_file_metadata",
+                return_value={"id": "file1", "headRevisionId": "rev_2"},
+            ):
+                ok, msg = google_auth.sync_session_to_drive(sess, reason="test", background=False)
+                self.assertFalse(ok)
+                self.assertTrue(sess.conflict_pending)
+                self.assertIn("rev_2", msg)
+
+            # Force overwrite succeeds and clears conflict flag
+            with mock.patch.object(
+                gdrive_client,
+                "upload_db_file",
+                return_value={"id": "file1", "headRevisionId": "rev_3"},
+            ):
+                ok2, _ = google_auth.sync_session_to_drive(
+                    sess, reason="force", background=False, force_overwrite=True
+                )
+                self.assertTrue(ok2)
+                self.assertFalse(sess.conflict_pending)
+                self.assertEqual(sess.drive_revision_id, "rev_3")
+
+            # Destroy session wipes DB file from disk/RAM
+            with google_auth._SESSIONS_LOCK:
+                google_auth._SESSIONS[sess.sid] = sess
+            google_auth.destroy_session(sess.sid)
+            self.assertFalse(os.path.exists(db_p))
+
+    def test_06_settings_persistence_and_i18n(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "finoob_settings_test.duckdb")
+            duckdb_schema.init_empty_db(db_p, language="fr")
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="u_set", db_path=db_p)
+            )
+            s0 = settings_service.get_household_settings()
+            self.assertEqual(s0["language"], "fr")
+            self.assertEqual(i18n.t("nav.dashboard"), "Tableau de bord")
+
+            ok, _ = settings_service.save_household_settings({"language": "en", "module_mortgage": True})
+            self.assertTrue(ok)
+            s1 = settings_service.get_household_settings()
+            self.assertEqual(s1["language"], "en")
+            self.assertTrue(s1["module_mortgage"])
+            self.assertEqual(i18n.t("nav.dashboard"), "Dashboard")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
