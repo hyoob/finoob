@@ -1797,7 +1797,7 @@ if tab_sync is not None:
                                 width="small",
                                 pinned=True,
                             ),
-                            "account_name": st.column_config.TextColumn("Account", width=None, pinned=True),
+                            "account_name": st.column_config.TextColumn("Account", width="medium", pinned=True),
                             "new_count": st.column_config.NumberColumn("New Tx", format="localized", step=1, width="small"),
                             "last_bq_date": st.column_config.TextColumn("Last Tx Date", width="small"),
                             "start_balance": st.column_config.NumberColumn("Last Recorded Bal", format="euro", step=0.01),

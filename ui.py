@@ -81,7 +81,7 @@ def get_categorization_editor_config(category_options):
         "description": st.column_config.TextColumn("Description", disabled=True),
         "debit": st.column_config.NumberColumn("Debit", format="euro", step=0.01, disabled=True),
         "credit": st.column_config.NumberColumn("Credit", format="euro", step=0.01, disabled=True),
-        "account": st.column_config.TextColumn("Account", disabled=True),
+        "account": st.column_config.TextColumn("Account", disabled=True, width="small"),
         "account_id": None,  # Hide account_id column
         
         # Enable editing for category and label
@@ -157,7 +157,7 @@ def get_import_editor_config(category_options, include_account_col=False):
     }
     if include_account_col:
         cfg["account_id"] = None
-        cfg["account"] = st.column_config.TextColumn("Account", disabled=True, width=None, pinned=True)
+        cfg["account"] = st.column_config.TextColumn("Account", disabled=True, width="small", pinned=True)
     return cfg
 
 
