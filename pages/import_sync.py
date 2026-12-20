@@ -1447,48 +1447,87 @@ def _render_single_account_editor_and_save(new_transactions, warning, latest_bq_
                 st.error(f"🚨 Net worth table update failed: {error_msg}")
 
 
-def _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_map"):
+def _suggest_eb_account_name(eb_acc: dict, bank_name: str, iban: str) -> str:
+    """
+    Builds a clear, human-friendly default display name identifying the bank
+    and account type/last-4 IBAN (instead of raw account holder names like 'JOHN DOE').
+    """
+    from backend import i18n
+
+    cash_type = str(eb_acc.get("cash_account_type") or "").upper()
+    if cash_type == "CACC":
+        type_lbl = i18n.t("ob.acct_checking")
+    elif cash_type == "SVGS":
+        type_lbl = i18n.t("ob.acct_savings")
+    elif cash_type == "CARD":
+        type_lbl = i18n.t("ob.acct_card")
+    else:
+        product = str(eb_acc.get("product") or "").strip()
+        type_lbl = product if product else i18n.t("ob.acct_default")
+
+    clean_bank = str(bank_name or "").strip()
+    clean_iban = str(iban or "").replace(" ", "").strip()
+    suffix = f" (••{clean_iban[-4:]})" if len(clean_iban) >= 4 and clean_iban != "N/A" else ""
+
+    if clean_bank and clean_bank.lower() != "bank":
+        return f"{clean_bank} — {type_lbl}{suffix}"
+    raw_name = str(eb_acc.get("name") or eb_acc.get("details") or type_lbl).strip()
+    return f"{raw_name}{suffix}"
+
+
+def _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_map", aspsp_name=None):
     """Renders Open Banking account mapping rows, including 1-click new account creation."""
+    from backend import i18n
+
     CREATE_NEW_SENTINEL = "__CREATE_NEW__"
     owner_options = accounts_service.get_owner_options(config.OWNERS_TABLE_ID)
-    default_bank_hint = str(st.session_state.get("eb_last_selected_bank_name") or "Bank")
+    default_bank_hint = str(
+        aspsp_name
+        or st.session_state.get("eb_last_selected_bank_name")
+        or ""
+    ).strip() or "Bank"
     options_list = [CREATE_NEW_SENTINEL] + list(account_map.keys())
 
     for idx, eb_acc in enumerate(eb_accounts):
         uid = eb_acc.get("uid")
         iban = (eb_acc.get("account_id") or {}).get("iban") or eb_acc.get("iban") or "N/A"
-        raw_name = eb_acc.get("name") or eb_acc.get("details") or f"{default_bank_hint} Account"
+        holder_or_raw = str(eb_acc.get("name") or eb_acc.get("details") or "").strip()
         curr = eb_acc.get("currency", "EUR")
+        suggested_name = _suggest_eb_account_name(eb_acc, default_bank_hint, iban)
 
-        m1, m2, m3 = st.columns([2, 2.2, 1.1])
-        m1.markdown(f"**{raw_name}** (`{iban}` - {curr})  \nUID: `{uid}`")
+        m1, m2, m3 = st.columns([1.9, 2.5, 1.1])
+        bank_line = f"**{default_bank_hint}**" if default_bank_hint != "Bank" else f"**{holder_or_raw or 'Bank'}**"
+        holder_note = f"  \n_{holder_or_raw}_" if (holder_or_raw and default_bank_hint != "Bank") else ""
+        m1.markdown(f"{bank_line} (`{iban}` · {curr}){holder_note}")
 
         default_idx = 0 if not account_map else 1
         target_acc = m2.selectbox(
-            "Map to Finoob Account:",
+            i18n.t("ob.map_target_label"),
             options=options_list,
             index=default_idx,
-            format_func=lambda k: "➕ Create New Account" if k == CREATE_NEW_SENTINEL else f"{account_map[k]} ({k})",
+            format_func=lambda k: i18n.t("ob.create_new_opt") if k == CREATE_NEW_SENTINEL else f"{account_map[k]} ({k})",
             key=f"{key_prefix}_target_{idx}",
         )
 
-        new_acc_name = raw_name
-        new_acc_owner = owner_options[0] if owner_options else "Joint"
+        new_acc_name = suggested_name
+        new_acc_owner = owner_options[0] if owner_options else ("Commun" if i18n.get_language() == "fr" else "Joint")
         if target_acc == CREATE_NEW_SENTINEL:
-            nc1, nc2 = m2.columns([1.4, 1.0])
+            nc1, nc2 = m2.columns([1.5, 1.0])
             new_acc_name = nc1.text_input(
-                "New Account Name",
-                value=str(raw_name),
+                i18n.t("ob.display_name_label"),
+                value=suggested_name,
+                help=i18n.t("ob.display_name_help"),
                 key=f"{key_prefix}_new_name_{idx}",
             )
             new_acc_owner = nc2.selectbox(
-                "Owner",
+                i18n.t("ob.owner_label"),
                 options=owner_options,
+                help=i18n.t("ob.owner_help"),
                 key=f"{key_prefix}_new_owner_{idx}",
             )
 
         m3.write("")
-        btn_label = "➕ Create & Link" if target_acc == CREATE_NEW_SENTINEL else "🔗 Save Mapping"
+        btn_label = i18n.t("ob.btn_create_link") if target_acc == CREATE_NEW_SENTINEL else i18n.t("ob.btn_save_map")
         if m3.button(btn_label, key=f"{key_prefix}_save_{idx}", type="primary", use_container_width=True):
             if target_acc == CREATE_NEW_SENTINEL:
                 ok, msg = accounts_service.create_and_link_open_banking_account(
@@ -1516,6 +1555,8 @@ def _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_map"):
 
 # === AUTOMATIC OPEN BANKING OAUTH CALLBACK HANDLER ===
 if enable_banking_client.is_configured():
+    from backend import i18n as _eb_i18n
+
     _incoming_oauth_code = st.session_state.pop("eb_pending_oauth_code", None)
     _incoming_state = str(st.query_params.get("state") or "")
     if not _incoming_oauth_code and st.query_params.get("code") and not _incoming_state.startswith("gauth:"):
@@ -1535,10 +1576,11 @@ if enable_banking_client.is_configured():
         _banner_session = st.session_state.eb_session_data
         _banner_accs = _banner_session.get("accounts", [])
         _banner_valid_until = _banner_session.get("access", {}).get("valid_until", "")
+        _banner_aspsp_name = (_banner_session.get("aspsp") or {}).get("name")
         with st.container(border=True):
             b_hdr1, b_hdr2 = st.columns([5, 1])
-            b_hdr1.subheader(f"✅ Open Banking Session Activated ({len(_banner_accs)} Account(s) Found)")
-            if b_hdr2.button("✖️ Dismiss", key="dismiss_eb_oauth_banner", use_container_width=True):
+            b_hdr1.subheader(_eb_i18n.t("ob.session_activated", count=len(_banner_accs)))
+            if b_hdr2.button(_eb_i18n.t("ob.btn_dismiss"), key="dismiss_eb_oauth_banner", use_container_width=True):
                 st.session_state.eb_oauth_banner_active = False
                 st.rerun()
 
@@ -1549,8 +1591,13 @@ if enable_banking_client.is_configured():
                     "and selected on the bank's consent screen."
                 )
             else:
-                st.caption("Map each authorized bank account below to an existing or newly created Finoob account:")
-                _render_eb_account_mapper(_banner_accs, _banner_valid_until, key_prefix="eb_banner_map")
+                st.caption(_eb_i18n.t("ob.map_caption"))
+                _render_eb_account_mapper(
+                    _banner_accs,
+                    _banner_valid_until,
+                    key_prefix="eb_banner_map",
+                    aspsp_name=_banner_aspsp_name,
+                )
 
 
 # === TOP-LEVEL WORKFLOW TABS ===
@@ -2216,8 +2263,14 @@ if tab_conn is not None:
             session_data = st.session_state.eb_session_data
             valid_until = session_data.get("access", {}).get("valid_until", "")
             eb_accounts = session_data.get("accounts", [])
+            tab_aspsp_name = (session_data.get("aspsp") or {}).get("name")
             st.markdown("#### 3. Map Bank Accounts to Finoob Accounts")
-            _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_tab_map")
+            _render_eb_account_mapper(
+                eb_accounts,
+                valid_until,
+                key_prefix="eb_tab_map",
+                aspsp_name=tab_aspsp_name,
+            )
 
 if "pending_rule_toast" in st.session_state:
     st.toast(st.session_state.pop("pending_rule_toast"), icon="⚡")

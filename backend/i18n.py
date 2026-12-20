@@ -112,13 +112,43 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.download_btn": {"en": "⬇️ Download Backup (.duckdb)", "fr": "⬇️ Télécharger une sauvegarde (.duckdb)"},
 
-    # Open Banking Dynamic Picker
+    # Open Banking Dynamic Picker & Account Mapping
     "ob.connect_header": {"en": "🔗 Connect a Bank (Open Banking)", "fr": "🔗 Connecter une banque (Open Banking)"},
     "ob.country_label": {"en": "Country", "fr": "Pays"},
     "ob.bank_label": {"en": "Select Your Bank", "fr": "Choisissez votre banque"},
     "ob.connect_btn": {"en": "🔐 Connect Bank", "fr": "🔐 Connecter cette banque"},
     "ob.sync_all_btn": {"en": "🔄 Sync All Connected Banks", "fr": "🔄 Synchroniser toutes mes banques"},
     "ob.csv_fallback": {"en": "📄 Upload Bank Statement (CSV / Excel)", "fr": "📄 Importer un relevé bancaire (CSV / Excel)"},
+    "ob.session_activated": {
+        "en": "✅ Bank Connected ({count} account(s) found)",
+        "fr": "✅ Banque connectée ({count} compte(s) trouvé(s))",
+    },
+    "ob.map_caption": {
+        "en": "Choose how each bank account should appear in Finoob (either link to an existing account or create a new one).",
+        "fr": "Choisissez comment chaque compte bancaire doit apparaître dans Finoob (lier à un compte existant ou en créer un nouveau).",
+    },
+    "ob.map_target_label": {"en": "Link to Finoob account:", "fr": "Associer au compte Finoob :"},
+    "ob.create_new_opt": {"en": "➕ Create New Account in Finoob", "fr": "➕ Créer un nouveau compte dans Finoob"},
+    "ob.display_name_label": {
+        "en": "Account Display Name (shown in Finoob)",
+        "fr": "Nom affiché dans Finoob",
+    },
+    "ob.display_name_help": {
+        "en": "Friendly label you'll see in your dashboard and account list (e.g. 'bank_b Checking' or 'bank_c Savings').",
+        "fr": "Nom lisible affiché dans votre tableau de bord et la liste des comptes (ex. « bank_b Compte courant » ou « Livret A »).",
+    },
+    "ob.owner_label": {"en": "Account Owner (Household split)", "fr": "Titulaire (Répartition du foyer)"},
+    "ob.owner_help": {
+        "en": "Optional: identifies who owns this account so couples can compare individual vs. joint spending. Leave as Joint/Commun if tracking everything together; you can add names anytime in Cash & Accounts.",
+        "fr": "Optionnel : indique à qui appartient ce compte pour comparer les dépenses par personne dans un foyer. Laissez « Commun » si vous suivez tout ensemble (vous pouvez ajouter des prénoms dans Comptes & Trésorerie).",
+    },
+    "ob.btn_create_link": {"en": "➕ Create & Link", "fr": "➕ Créer & Lier"},
+    "ob.btn_save_map": {"en": "🔗 Save Mapping", "fr": "🔗 Enregistrer"},
+    "ob.btn_dismiss": {"en": "✖️ Dismiss", "fr": "✖️ Fermer"},
+    "ob.acct_checking": {"en": "Checking", "fr": "Compte courant"},
+    "ob.acct_savings": {"en": "Savings", "fr": "Épargne"},
+    "ob.acct_card": {"en": "Card", "fr": "Carte"},
+    "ob.acct_default": {"en": "Account", "fr": "Compte"},
 }
 
 # Starter categories seeded when initializing a brand-new empty DB

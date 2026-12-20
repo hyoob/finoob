@@ -360,7 +360,7 @@ def _migrate_single_db(db_p: str):
                         "SELECT DISTINCT owner FROM accounts.dim_accounts WHERE owner IS NOT NULL AND TRIM(owner) != '' ORDER BY owner"
                     ).fetchall()
                 ]
-                for candidate in acc_owners + ["Joint"]:
+                for candidate in acc_owners:
                     if candidate and candidate.lower() not in existing_owners:
                         next_ord = len(existing_owners) + 1
                         con.execute(
@@ -368,6 +368,10 @@ def _migrate_single_db(db_p: str):
                             [candidate, next_ord],
                         )
                         existing_owners.add(candidate.lower())
+                if not existing_owners:
+                    con.execute(
+                        "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES ('Joint', 1, CURRENT_TIMESTAMP)"
+                    )
                 stocks_store.ensure_stocks_schema_in_con(con)
                 con.execute("CREATE SCHEMA IF NOT EXISTS settings;")
                 con.execute(
