@@ -543,43 +543,70 @@ def render_simulation_inputs(defaults, include_extra_payment=False):
     return sim_balance, sim_rate, sim_payment, sim_start_date
 
 def render_stock_metrics(metrics):
-    """Renders the summary metrics for the stocks page."""
+    """Renders 4 crisp headline KPI cards for the Stocks tab (Vested, Unrealized Gain/XIRR, After-CGT, Unvested/Next Vest)."""
     m1, m2, m3, m4 = st.columns(4)
-    net_shares = metrics.get("net_shares_held", 0.0) or 0.0
-    unvested_gsus = metrics.get("unvested_gsus", 0.0) or 0.0
-    auto_cnt = metrics.get("auto_vested_count", 0) or 0
+    net_shares = float(metrics.get("net_shares_held", 0.0) or 0.0)
+    unvested_gsus = float(metrics.get("unvested_gsus", 0.0) or 0.0)
+    auto_cnt = int(metrics.get("auto_vested_count", 0) or 0)
+    cur_val = float(metrics.get("current_vested_val", 0.0) or 0.0)
+    cost_basis = float(metrics.get("cost_basis_eur", 0.0) or 0.0)
+    avg_cost = float(metrics.get("avg_cost_basis_eur", 0.0) or 0.0)
+    unreal_gain = float(metrics.get("unrealized_gain_eur", 0.0) or 0.0)
+    unreal_pct = float(metrics.get("unrealized_gain_pct", 0.0) or 0.0)
+    xirr = metrics.get("xirr_pct")
+    est_cgt = float(metrics.get("est_cgt_eur", 0.0) or 0.0)
+    after_cgt = float(metrics.get("after_cgt_value_eur", cur_val) or cur_val)
+    future_val = float(metrics.get("future_val", 0.0) or 0.0)
+    eff_tax = float(metrics.get("effective_tax_rate_pct", 0.0) or 0.0)
+    tot_tax_withheld = float(metrics.get("total_tax_withheld_eur", 0.0) or 0.0)
 
     vested_help = f"{net_shares:,.3f} net shares held"
+    if cost_basis > 0:
+        vested_help += f" · Vest cost basis: €{cost_basis:,.0f} (avg €{avg_cost:,.2f}/sh)"
     if auto_cnt > 0:
-        vested_help += f" (includes {auto_cnt} auto-vested schedule row(s) pending broker CSV)"
+        vested_help += f" · Includes {auto_cnt} auto-vested row(s) pending broker CSV"
 
     m1.metric(
         "Net Vested Value",
-        f"€{metrics.get('current_vested_val', 0):,.0f}",
-        delta=f"{net_shares:,.3f} net shares" if net_shares > 0 else None,
+        f"€{cur_val:,.0f}",
+        delta=f"{net_shares:,.2f} shares held" if net_shares > 0 else None,
         delta_color="off",
         help=vested_help,
     )
+
+    xirr_part = f" · XIRR {xirr:.1f}%/yr" if xirr is not None else ""
     m2.metric(
-        "Future Value (Unvested)",
-        f"€{metrics.get('future_val', 0):,.0f}",
-        delta=f"{unvested_gsus:,.1f} unvested GSUs" if unvested_gsus > 0 else None,
-        delta_color="off",
-        help="Projected after-tax value of remaining unvested GSUs at current EUR price.",
+        "Unrealized Gain",
+        f"{unreal_gain:+,.0f} €",
+        delta=f"{unreal_pct:+.1f}%{xirr_part}" if cost_basis > 0 else None,
+        delta_color="normal",
+        help=f"Mark-to-Market value minus FIFO vest cost basis (€{cost_basis:,.0f}). Cumulative vest tax withheld: €{tot_tax_withheld:,.0f} ({eff_tax:.1f}% avg rate).",
     )
+
     m3.metric(
-        "Total Projected Net",
-        f"€{metrics.get('total_potential_val', 0):,.0f}",
+        "After-CGT Value (Est.)",
+        f"€{after_cgt:,.0f}",
+        delta=f"33% CGT: -€{est_cgt:,.0f}" if est_cgt > 0 else "No CGT due",
+        delta_color="off",
+        help="Estimated net EUR cash if all vested shares were sold today under Ireland's 33% CGT rate (after €0 annual exemption).",
+    )
+
+    next_msg = metrics.get("next_vest_msg", "N/A")
+    unv_help = (
+        f"Remaining: {unvested_gsus:,.1f} unvested GSUs (est. €{future_val:,.0f} after-tax; total potential: €{cur_val + future_val:,.0f}). "
+        f"Next vest: {metrics.get('next_vest_help') or next_msg}."
     )
     m4.metric(
-        "Next Vesting Event",
-        metrics.get("next_vest_msg", "N/A"),
-        help=metrics.get("next_vest_help"),
+        "Unvested Runway",
+        f"€{future_val:,.0f}",
+        delta=f"Next: {next_msg}",
+        delta_color="off",
+        help=unv_help,
     )
 
 
-def render_stock_price_card(stock_info):
-    """Renders a card with the current stock price information and a historical chart."""
+def render_stock_price_card(stock_info, avg_cost_eur=None):
+    """Renders live price metrics alongside a Vega-Lite price history chart overlaid with Avg Cost Basis (€)."""
     price = stock_info.get("price", 0)
     prev_close = stock_info.get("previous_close", 0)
     currency_symbol = "$" if stock_info.get("currency") == "USD" else "€"
@@ -594,97 +621,367 @@ def render_stock_price_card(stock_info):
         delta_pct = (delta / prev_close) * 100
         delta_str = f"{delta:+.2f} ({delta_pct:+.2f}%)"
 
-    st.subheader(f"Live Market Data for {name}")
+    st.markdown(f"#### 📡 Live Market Data — {name}")
 
-    col1, col2 = st.columns([1, 2])
+    col1, col2 = st.columns([1, 2.2])
 
     with col1:
         st.metric("Current Price", f"{currency_symbol}{price:,.2f}", delta=delta_str)
         if price_eur is not None and usd_eur is not None:
-            st.caption(f"EUR Equivalent: **€{price_eur:,.2f}** (USD/EUR {usd_eur:.4f})")
+            st.caption(f"EUR Equivalent: **€{price_eur:,.2f}** (USD/EUR `{usd_eur:.4f}`)")
+        if avg_cost_eur and float(avg_cost_eur) > 0 and price_eur:
+            cushion = ((float(price_eur) / float(avg_cost_eur)) - 1.0) * 100.0
+            st.caption(f"Avg Cost Basis: **€{float(avg_cost_eur):,.2f}** (`{cushion:+.1f}%` vs spot)")
         day_low = stock_info.get("day_low")
         day_high = stock_info.get("day_high")
         if day_low and day_high:
-            st.caption(f"Day Low: {day_low:.2f} | Day High: {day_high:.2f}")
+            st.caption(f"Day Range: {currency_symbol}{day_low:,.2f} – {currency_symbol}{day_high:,.2f}")
 
     with col2:
         if history_df is not None and not history_df.empty:
             min_date = history_df.index.min().date()
             max_date = history_df.index.max().date()
-
             default_start = max(min_date, max_date - pd.Timedelta(days=365))
 
             start_date, end_date = st.slider(
-                "Zoom History",
+                "Zoom Price History",
                 min_value=min_date,
                 max_value=max_date,
                 value=(default_start, max_date),
                 format="YYYY-MM-DD",
+                key="stock_price_zoom_slider",
             )
 
-            filtered_df = history_df[(history_df.index.date >= start_date) & (history_df.index.date <= end_date)]
-            st.line_chart(filtered_df["Close"], use_container_width=True)
+            filtered_df = history_df[(history_df.index.date >= start_date) & (history_df.index.date <= end_date)].copy()
+            if not filtered_df.empty:
+                fx_mult = float(usd_eur) if (usd_eur and float(usd_eur) > 0) else 1.0
+                chart_rows = []
+                for dt_idx, row in filtered_df.iterrows():
+                    close_usd = float(row["Close"])
+                    close_eur = round(close_usd * fx_mult, 2)
+                    chart_rows.append(
+                        {
+                            "date": dt_idx.strftime("%Y-%m-%d"),
+                            "price_eur": close_eur,
+                            "price_usd": round(close_usd, 2),
+                        }
+                    )
+                layers = [
+                    {
+                        "data": {"values": chart_rows},
+                        "mark": {"type": "area", "line": {"color": "#12b5cb", "strokeWidth": 2}, "color": {"gradient": "linear", "stops": [{"offset": 0, "color": "rgba(18, 181, 203, 0.25)"}, {"offset": 1, "color": "rgba(18, 181, 203, 0.02)"}], "x1": 1, "y1": 0, "x2": 1, "y2": 1}},
+                        "encoding": {
+                            "x": {"field": "date", "type": "temporal", "title": None},
+                            "y": {
+                                "field": "price_eur",
+                                "type": "quantitative",
+                                "title": "Price (€)" if usd_eur else "Price",
+                                "scale": {"zero": False},
+                            },
+                            "tooltip": [
+                                {"field": "date", "type": "temporal", "title": "Date", "format": "%Y-%m-%d"},
+                                {"field": "price_eur", "type": "quantitative", "title": "Close (€)", "format": ",.2f"},
+                                {"field": "price_usd", "type": "quantitative", "title": "Close ($)", "format": ",.2f"},
+                            ],
+                        },
+                    }
+                ]
+                if avg_cost_eur and float(avg_cost_eur) > 0 and usd_eur:
+                    layers.append(
+                        {
+                            "data": {"values": [{"avg_cost": round(float(avg_cost_eur), 2)}]},
+                            "mark": {"type": "rule", "color": "#f59e0b", "strokeDash": [5, 4], "strokeWidth": 1.8},
+                            "encoding": {
+                                "y": {"field": "avg_cost", "type": "quantitative"},
+                                "tooltip": [{"field": "avg_cost", "type": "quantitative", "title": "Avg Cost Basis (€)", "format": ",.2f"}],
+                            },
+                        }
+                    )
+                st.vega_lite_chart(
+                    spec={"height": 220, "view": {"stroke": "transparent"}, "layer": layers},
+                    use_container_width=True,
+                )
         else:
             st.caption("Historical chart data not available.")
 
 
-def render_stock_visualizations(df, monthly_history_df=None):
-    """Renders Mark-to-Market history, projected equity trajectory, and schedule data."""
-    tab1, tab2 = st.tabs(["📊 Charts", "📄 Schedule Data"])
+def render_stock_attribution_chart(monthly_attribution_df: pd.DataFrame):
+    """
+    Renders a stacked bar chart separating Vest Cost Basis (€) and Unrealized Gain (€)
+    over time, overlaid with the Mark-to-Market Value (€) line.
+    """
+    if monthly_attribution_df is None or monthly_attribution_df.empty:
+        st.info("No monthly stock valuation history available.")
+        return
 
-    with tab1:
-        if monthly_history_df is not None and not monthly_history_df.empty:
-            st.subheader("Historical Portfolio Value (Mark-to-Market EUR)")
-            st.caption("Actual monthly net shares held × historical month-end STOCK EUR close.")
-            hist_chart = monthly_history_df.rename(
-                columns={"month": "Month", "balance": "Portfolio Value (€)"}
-            )
-            st.line_chart(hist_chart, x="Month", y="Portfolio Value (€)", use_container_width=True)
+    work = monthly_attribution_df.copy().sort_values("month_dt", ascending=True).reset_index(drop=True)
+    work["month_label"] = pd.to_datetime(work["month_str"] + "-01").dt.strftime("%b %Y")
+    work["month_sort"] = work["month_str"].str.replace("-", "").astype(int)
 
-        st.subheader("Projected Cumulative Net Equity (at Current Price)")
-        if df is not None and not df.empty:
-            cum_daily = (
-                df.groupby("Date", as_index=False)["Total_Vested_after_tax"]
-                .max()
-                .rename(columns={"Total_Vested_after_tax": "Cumulative Net Value (€)"})
-            )
-            st.line_chart(cum_daily, x="Date", y="Cumulative Net Value (€)", use_container_width=True)
+    rows = []
+    for _, r in work.iterrows():
+        cb = float(r.get("cost_basis_eur", 0.0) or 0.0)
+        mv = float(r.get("market_value_eur", 0.0) or 0.0)
+        ug = float(r.get("unrealized_gain_eur", 0.0) or 0.0)
+        sh = float(r.get("net_shares_held", 0.0) or 0.0)
+        gp = float(r.get("goog_eur", 0.0) or 0.0)
+        shared = {
+            "month_sort": int(r["month_sort"]),
+            "month_label": str(r["month_label"]),
+            "market_value_eur": round(mv),
+            "cost_basis_eur": round(cb),
+            "unrealized_gain_eur": round(ug),
+            "net_shares_held": round(sh, 2),
+            "goog_eur": round(gp, 2),
+        }
+        rows.append({**shared, "series": "Vest Cost Basis", "stack_order": 1, "amount": round(max(0.0, cb))})
+        rows.append({**shared, "series": "Unrealized Gain", "stack_order": 2, "amount": round(max(0.0, ug))})
 
-            st.subheader("Vesting Schedule (GSUs per Vest Date)")
-            gsu_daily = df.groupby("Date", as_index=False)["GSUs"].sum()
-            st.bar_chart(gsu_daily, x="Date", y="GSUs", use_container_width=True)
+    domain = ["Market Value", "Vest Cost Basis", "Unrealized Gain"]
+    colors = ["#12b5cb", "#3b82f6", "#10b981"]
+    x_enc = {
+        "field": "month_label",
+        "type": "nominal",
+        "sort": {"field": "month_sort", "op": "min", "order": "ascending"},
+        "title": None,
+        "axis": {"labelAngle": 0, "labelOverlap": "greedy", "labelPadding": 8},
+    }
+    tooltips = [
+        {"field": "month_label", "type": "nominal", "title": "Month"},
+        {"field": "market_value_eur", "type": "quantitative", "title": "Market Value (€)", "format": ",.0f"},
+        {"field": "cost_basis_eur", "type": "quantitative", "title": "Cost Basis (€)", "format": ",.0f"},
+        {"field": "unrealized_gain_eur", "type": "quantitative", "title": "Unrealized Gain (€)", "format": "+,.0f"},
+        {"field": "net_shares_held", "type": "quantitative", "title": "Net Shares Held", "format": ",.2f"},
+        {"field": "goog_eur", "type": "quantitative", "title": "STOCK Close (€)", "format": ",.2f"},
+    ]
 
-    with tab2:
-        display_cols = [
-            c
-            for c in [
-                "Date",
-                "Grant",
-                "Status",
-                "GSUs",
-                "Net_Shares",
-                "Total_Net_Shares",
-                "Total_Vested_after_tax",
-                "Vest_FMV_EUR",
-                "Purno",
-            ]
-            if c in df.columns
-        ]
-        view_df = df[display_cols].sort_values(["Date", "Grant"], ascending=[False, True]).copy()
-        if "Date" in view_df.columns:
-            view_df["Date"] = pd.to_datetime(view_df["Date"]).dt.date
-        st.dataframe(
-            view_df,
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "GSUs": st.column_config.NumberColumn("GSUs", format="%.3f"),
-                "Net_Shares": st.column_config.NumberColumn("Net Shares", format="%.3f"),
-                "Total_Net_Shares": st.column_config.NumberColumn("Cum. Net Shares", format="%.3f"),
-                "Total_Vested_after_tax": st.column_config.NumberColumn("Cum. Net Value (€)", format="€%,.0f"),
-                "Vest_FMV_EUR": st.column_config.NumberColumn("Vest FMV (€)", format="€%,.2f"),
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "layer": [
+            {
+                "data": {"values": rows},
+                "mark": {"type": "bar"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {
+                        "field": "amount",
+                        "type": "quantitative",
+                        "stack": "zero",
+                        "title": None,
+                        "axis": {"format": ",.0f", "minExtent": 55},
+                    },
+                    "color": {
+                        "field": "series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                        "legend": {"orient": "top", "direction": "horizontal", "title": None},
+                    },
+                    "order": {"field": "stack_order", "type": "quantitative", "sort": "ascending"},
+                    "tooltip": tooltips,
+                },
             },
-        )
+            {
+                "data": {"values": rows},
+                "transform": [
+                    {"filter": "datum.stack_order === 1"},
+                    {"calculate": "'Market Value'", "as": "mv_series"},
+                ],
+                "mark": {"type": "line", "strokeWidth": 2.5, "color": "#12b5cb"},
+                "encoding": {
+                    "x": x_enc,
+                    "y": {"field": "market_value_eur", "type": "quantitative"},
+                    "color": {
+                        "field": "mv_series",
+                        "type": "nominal",
+                        "scale": {"domain": domain, "range": colors},
+                    },
+                    "tooltip": tooltips,
+                },
+            },
+        ],
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+
+
+def render_stock_runway_by_grant_chart(upcoming_runway_df: pd.DataFrame):
+    """Renders a stacked quarterly bar chart of future scheduled after-tax vests color-coded by Grant ID."""
+    if upcoming_runway_df is None or upcoming_runway_df.empty:
+        st.info("No upcoming unvested GSUs scheduled.")
+        return
+
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "data": {"values": upcoming_runway_df.to_dict("records")},
+        "mark": {"type": "bar", "cornerRadiusEnd": 2},
+        "encoding": {
+            "x": {
+                "field": "quarter",
+                "type": "nominal",
+                "sort": {"field": "quarter_sort", "op": "min", "order": "ascending"},
+                "title": None,
+                "axis": {"labelAngle": -35, "labelOverlap": "greedy"},
+            },
+            "y": {
+                "field": "est_after_tax_eur",
+                "type": "quantitative",
+                "stack": "zero",
+                "title": "Est. After-Tax (€)",
+                "axis": {"format": ",.0f", "minExtent": 55},
+            },
+            "color": {
+                "field": "grant_id",
+                "type": "nominal",
+                "legend": {"orient": "top", "direction": "horizontal", "title": None},
+            },
+            "tooltip": [
+                {"field": "quarter", "type": "nominal", "title": "Quarter"},
+                {"field": "grant_id", "type": "nominal", "title": "Grant"},
+                {"field": "gsus", "type": "quantitative", "title": "GSUs Vesting", "format": ",.2f"},
+                {"field": "est_after_tax_eur", "type": "quantitative", "title": "Est. After-Tax (€)", "format": ",.0f"},
+            ],
+        },
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+
+
+def render_stock_grants_and_annual_tables(grants_df: pd.DataFrame, annual_df: pd.DataFrame, schedule_df: pd.DataFrame | None = None):
+    """Renders Grant-by-Grant Progress, Annual Equity & Tax Scorecard, and full Schedule tabs."""
+    def _pos_neg_css(val):
+        try:
+            if pd.notna(val):
+                fval = float(val)
+                if fval > 0:
+                    return "color: #22c55e; font-weight: 600"
+                if fval < 0:
+                    return "color: #ef4444; font-weight: 600"
+        except Exception:
+            pass
+        return ""
+
+    t_grants, t_annual, t_sched = st.tabs([
+        "🏆 Grants Progress & Runoff",
+        "📆 Annual Equity & Tax Scorecard",
+        "📄 Full Vesting Schedule",
+    ])
+
+    with t_grants:
+        if grants_df is None or grants_df.empty:
+            st.info("No grant data available.")
+        else:
+            st.dataframe(
+                grants_df,
+                use_container_width=True,
+                hide_index=True,
+                column_order=[
+                    "grant_id",
+                    "award_date",
+                    "status",
+                    "vested_pct",
+                    "net_shares_held",
+                    "unvested_gsus",
+                    "avg_vest_price_eur",
+                    "current_value_eur",
+                    "unrealized_gain_eur",
+                    "gain_pct",
+                    "unvested_value_eur",
+                    "final_vest_date",
+                ],
+                column_config={
+                    "grant_id": st.column_config.TextColumn("Grant", width="small"),
+                    "award_date": st.column_config.TextColumn("Award Date", width="small"),
+                    "status": st.column_config.TextColumn("Status", width="small"),
+                    "vested_pct": st.column_config.ProgressColumn("Vested", format="%.0f%%", min_value=0.0, max_value=100.0, width="small"),
+                    "net_shares_held": st.column_config.NumberColumn("Held Shares", format="%.2f", width="small"),
+                    "unvested_gsus": st.column_config.NumberColumn("Unvested GSUs", format="%.1f", width="small"),
+                    "avg_vest_price_eur": st.column_config.NumberColumn("Avg Cost (€)", format="€%.2f", width="small"),
+                    "current_value_eur": st.column_config.NumberColumn("Vested Value", format="euro", step=1, width="small"),
+                    "unrealized_gain_eur": st.column_config.NumberColumn("Unrealized Gain", format="%+.0f €", width="small"),
+                    "gain_pct": st.column_config.NumberColumn("Gain %", format="%+.1f%%", width="small"),
+                    "unvested_value_eur": st.column_config.NumberColumn("Unvested Val", format="euro", step=1, width="small"),
+                    "final_vest_date": st.column_config.TextColumn("Final Vest", width="small"),
+                },
+            )
+
+    with t_annual:
+        if annual_df is None or annual_df.empty:
+            st.info("No annual vesting data available.")
+        else:
+            styled_ann = (
+                annual_df.style.map(_pos_neg_css, subset=["gain_pct"])
+                .format(
+                    {
+                        "gsus": lambda v: "—" if pd.isna(v) else f"{float(v):,.1f}",
+                        "gross_vested_eur": lambda v: "—" if pd.isna(v) else f"€{round(float(v)):,.0f}",
+                        "tax_withheld_eur": lambda v: "—" if pd.isna(v) else f"€{round(float(v)):,.0f}",
+                        "eff_tax_pct": lambda v: "—" if pd.isna(v) else f"{float(v):.1f}%",
+                        "net_shares": lambda v: "—" if pd.isna(v) else f"{float(v):,.2f}",
+                        "vest_cost_basis_eur": lambda v: "—" if pd.isna(v) else f"€{round(float(v)):,.0f}",
+                        "current_value_eur": lambda v: "—" if pd.isna(v) else f"€{round(float(v)):,.0f}",
+                        "gain_pct": lambda v: "—" if pd.isna(v) else f"{float(v):+.1f}%",
+                        "scheduled_after_tax_eur": lambda v: "—" if pd.isna(v) else f"€{round(float(v)):,.0f}",
+                    }
+                )
+            )
+            st.dataframe(
+                styled_ann,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "year": st.column_config.TextColumn("Year", width="small"),
+                    "status": st.column_config.TextColumn("Status", width="small"),
+                    "gsus": st.column_config.NumberColumn("Total GSUs", width="small"),
+                    "gross_vested_eur": st.column_config.NumberColumn("Gross Vested", width="small"),
+                    "tax_withheld_eur": st.column_config.NumberColumn("Tax Withheld", width="small"),
+                    "eff_tax_pct": st.column_config.NumberColumn("Eff. Tax %", width="small"),
+                    "net_shares": st.column_config.NumberColumn("Net Shares", width="small"),
+                    "vest_cost_basis_eur": st.column_config.NumberColumn("Vest Basis", width="small"),
+                    "current_value_eur": st.column_config.NumberColumn("Current Value", width="small"),
+                    "gain_pct": st.column_config.NumberColumn("Gain vs Vest", width="small"),
+                    "scheduled_after_tax_eur": st.column_config.NumberColumn("Upcoming After-Tax", width="small"),
+                },
+            )
+
+    with t_sched:
+        if schedule_df is None or schedule_df.empty:
+            st.info("No vesting schedule rows available.")
+        else:
+            display_cols = [
+                c
+                for c in [
+                    "Date",
+                    "Grant",
+                    "Status",
+                    "GSUs",
+                    "Net_Shares",
+                    "Total_Net_Shares",
+                    "Total_Vested_after_tax",
+                    "Vest_FMV_EUR",
+                    "Purno",
+                ]
+                if c in schedule_df.columns
+            ]
+            view_df = schedule_df[display_cols].sort_values(["Date", "Grant"], ascending=[False, True]).copy()
+            if "Date" in view_df.columns:
+                view_df["Date"] = pd.to_datetime(view_df["Date"]).dt.date
+            st.dataframe(
+                view_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "GSUs": st.column_config.NumberColumn("GSUs", format="%.3f"),
+                    "Net_Shares": st.column_config.NumberColumn("Net Shares", format="%.3f"),
+                    "Total_Net_Shares": st.column_config.NumberColumn("Cum. Net Shares", format="%.3f"),
+                    "Total_Vested_after_tax": st.column_config.NumberColumn("Cum. Net Value (€)", format="€%,.0f"),
+                    "Vest_FMV_EUR": st.column_config.NumberColumn("Vest FMV (€)", format="€%,.2f"),
+                },
+            )
+
+
+def render_stock_visualizations(df, monthly_history_df=None):
+    """Backwards-compatible wrapper for legacy callers."""
+    render_stock_grants_and_annual_tables(pd.DataFrame(), pd.DataFrame(), schedule_df=df)
 
 
 def render_monthly_dashboard_kpis(kpis):

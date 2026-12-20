@@ -7,15 +7,177 @@ from backend.domain import assets_logic, stocks_logic
 from backend.infrastructure import db_client, pension_parsers, queries, stock_parsers
 from backend.services import assets_service, market_data_service, mortgage_service, stocks_service
 
-if "_assets_modules_reloaded_v2" not in st.session_state:
+if "_assets_modules_reloaded_v3" not in st.session_state:
     importlib.reload(config)
     importlib.reload(queries)
     importlib.reload(db_client)
     importlib.reload(pension_parsers)
     importlib.reload(assets_logic)
+    importlib.reload(stocks_logic)
     importlib.reload(assets_service)
+    importlib.reload(stocks_service)
     importlib.reload(ui)
-    st.session_state["_assets_modules_reloaded_v2"] = True
+    st.session_state["_assets_modules_reloaded_v3"] = True
+
+
+@st.fragment
+def _render_stock_simulator_fragment(
+    stock_kpis: dict,
+    held_lots_df: pd.DataFrame,
+    stock_info: dict | None = None,
+    price_meta: dict | None = None,
+):
+    """Isolated fragment for interactive fifo CGT Sale & Price/FX Stress-Test calculators."""
+    sim_tab_fifo, sim_tab_stress = st.tabs([
+        "🧮 fifo Sale & CGT Calculator",
+        "🎯 Price & USD/EUR Stress-Test",
+    ])
+
+    spot_eur = float(stock_kpis.get("spot_eur") or (stock_info or {}).get("price_eur") or 0.0)
+    spot_usd = float((stock_info or {}).get("price") or (price_meta or {}).get("goog_usd") or 0.0)
+    spot_fx = float((stock_info or {}).get("usd_eur") or (price_meta or {}).get("usd_eur") or 0.85)
+    max_shares = float(stock_kpis.get("net_shares_held") or 0.0)
+
+    with sim_tab_fifo:
+        if held_lots_df is None or held_lots_df.empty or max_shares <= 0:
+            st.info("No realized held share lots available to simulate.")
+        else:
+            default_sell = round(min(50.0, max_shares), 2)
+            fc1, fc2, fc3, fc4 = st.columns([1.4, 1.1, 0.9, 1.1])
+            with fc1:
+                shares_to_sell = st.number_input(
+                    f"Shares to Sell (max {max_shares:,.2f})",
+                    min_value=0.0,
+                    max_value=float(round(max_shares, 3)),
+                    value=float(default_sell),
+                    step=5.0,
+                    key="stock_fifo_shares_input",
+                )
+            with fc2:
+                sell_price = st.number_input(
+                    "Sale Price (€/share)",
+                    min_value=0.0,
+                    max_value=5000.0,
+                    value=float(round(spot_eur, 2)) if spot_eur > 0 else 200.0,
+                    step=5.0,
+                    key="stock_fifo_price_input",
+                )
+            with fc3:
+                cgt_rate = st.number_input(
+                    "CGT Rate (%)",
+                    min_value=0.0,
+                    max_value=60.0,
+                    value=33.0,
+                    step=1.0,
+                    key="stock_fifo_cgt_rate",
+                )
+            with fc4:
+                st.write("")
+                use_exemption = st.toggle(
+                    "Apply €0 Exemption",
+                    value=True,
+                    help="Irish annual personal CGT exemption (€0/yr).",
+                    key="stock_fifo_exemption_toggle",
+                )
+
+            res = stocks_logic.simulate_fifo_sale(
+                held_lots_df=held_lots_df,
+                shares_to_sell=shares_to_sell,
+                sell_price_eur=sell_price,
+                cgt_rate_pct=cgt_rate,
+                annual_exemption_eur=0.0 if use_exemption else 0.0,
+            )
+
+            sm1, sm2, sm3, sm4 = st.columns(4)
+            sm1.metric(
+                "Net EUR Cash-in-Hand",
+                f"€{res['net_proceeds_eur']:,.0f}",
+                delta=f"{res['remaining_shares']:,.2f} shares left",
+                delta_color="off",
+            )
+            sm2.metric(
+                "Gross Sale Proceeds",
+                f"€{res['gross_proceeds_eur']:,.0f}",
+                delta=f"Gain: {res['gross_gain_eur']:+,.0f} €",
+                delta_color="off",
+            )
+            sm3.metric(
+                f"Estimated CGT ({cgt_rate:g}%)",
+                f"€{res['cgt_eur']:,.0f}",
+                delta=f"{res['effective_cgt_pct']:.1f}% of proceeds",
+                delta_color="off",
+                help=f"Taxable gain: €{res['taxable_gain_eur']:,.2f} (after €{res['exemption_used_eur']:,.0f} exemption).",
+            )
+            sm4.metric(
+                "FIFO Cost Basis",
+                f"€{res['fifo_cost_basis_eur']:,.0f}",
+                delta=f"Avg €{res['avg_fifo_cost_eur']:,.2f}/sh",
+                delta_color="off",
+                help="tax_authority requires First-In, First-Out (oldest lots sold first).",
+            )
+
+            consumed_df = res.get("lots_consumed_df")
+            if consumed_df is not None and not consumed_df.empty:
+                with st.expander(f"🔍 Inspect {len(consumed_df)} FIFO Lot(s) Consumed", expanded=False):
+                    st.dataframe(
+                        consumed_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "vest_date": st.column_config.DateColumn("Vest Date", format="YYYY-MM-DD", width="small"),
+                            "grant_id": st.column_config.TextColumn("Grant", width="small"),
+                            "shares_sold": st.column_config.NumberColumn("Shares Sold", format="%.4f", width="small"),
+                            "vest_fmv_eur": st.column_config.NumberColumn("Vest Basis (€/sh)", format="€%.2f", width="small"),
+                            "cost_basis_eur": st.column_config.NumberColumn("Cost Basis (€)", format="euro", step=1, width="small"),
+                            "proceeds_eur": st.column_config.NumberColumn("Proceeds (€)", format="euro", step=1, width="small"),
+                            "gain_eur": st.column_config.NumberColumn("Capital Gain (€)", format="%+.0f €", width="small"),
+                        },
+                    )
+
+    with sim_tab_stress:
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            sim_usd = st.number_input(
+                f"Hypothetical {config.STOCK_TICKER} Price ($)",
+                min_value=10.0,
+                max_value=5000.0,
+                value=float(round(spot_usd, 2)) if spot_usd > 0 else 200.0,
+                step=10.0,
+                key="stock_stress_usd",
+            )
+        with sc2:
+            sim_fx = st.number_input(
+                "Hypothetical USD/EUR Rate",
+                min_value=0.50,
+                max_value=1.50,
+                value=float(round(spot_fx, 4)) if spot_fx > 0 else 0.85,
+                step=0.02,
+                format="%.4f",
+                key="stock_stress_fx",
+            )
+
+        st_res = stocks_logic.simulate_price_fx_scenario(stock_kpis, sim_usd, sim_fx)
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(
+            "Simulated EUR Price",
+            f"€{st_res['sim_eur_price']:,.2f}",
+            delta=f"${sim_usd:,.2f} × {sim_fx:.4f}",
+            delta_color="off",
+        )
+        k2.metric(
+            "Simulated Vested Value",
+            f"€{st_res['sim_vested_val']:,.0f}",
+            delta=f"{st_res['vested_delta']:+,.0f} € vs today",
+        )
+        k3.metric(
+            "Simulated After-CGT",
+            f"€{st_res['sim_after_cgt_val']:,.0f}",
+        )
+        k4.metric(
+            "Simulated Unvested",
+            f"€{st_res['sim_unvested_val']:,.0f}",
+            delta=f"{st_res['unvested_delta']:+,.0f} € vs today",
+        )
 
 
 @st.fragment
@@ -379,9 +541,15 @@ with tab_stocks:
 
     stocks_df = None
     monthly_history_df = pd.DataFrame()
+    vests_df = pd.DataFrame()
+    unvested_df = pd.DataFrame()
+    sales_df = pd.DataFrame()
     try:
         stocks_df = stocks_service.get_stocks_data(config.STOCKS_TABLE_ID)
         monthly_history_df = stocks_service.get_stocks_monthly_history()
+        vests_df = stocks_service.get_stock_vests()
+        unvested_df = stocks_service.get_stock_unvested()
+        sales_df = stocks_service.get_stock_sales()
     except Exception as e:
         st.error(f"Error fetching stock data: {e}")
 
@@ -391,22 +559,67 @@ with tab_stocks:
         with st.spinner(f"Fetching live price for {config.STOCK_TICKER}..."):
             stock_info = market_data_service.get_stock_price(config.STOCK_TICKER)
 
-        stock_metrics = stocks_logic.calculate_stock_metrics(stocks_df)
+        live_spot_eur = (
+            float(stock_info["price_eur"])
+            if stock_info and stock_info.get("price_eur")
+            else (float(price_meta["goog_eur"]) if price_meta and price_meta.get("goog_eur") else None)
+        )
+        stock_analytics = stocks_logic.build_stock_analytics(
+            stocks_df=stocks_df,
+            vests_df=vests_df,
+            unvested_df=unvested_df,
+            sales_df=sales_df,
+            monthly_history_df=monthly_history_df,
+            spot_eur=live_spot_eur,
+        )
+        stock_kpis = stock_analytics["kpis"]
 
+        ui.render_stock_metrics(stock_kpis)
+        if stock_kpis.get("auto_vested_count", 0) > 0:
+            st.info(
+                f"ℹ️ **{stock_kpis['auto_vested_count']} vest(s)** have auto-promoted from your unvested schedule "
+                f"using your historical net deposit ratio. Drop in a fresh broker Stock Statement below anytime to reconcile exact deposited shares."
+            )
+
+        st.divider()
         if stock_info:
-            ui.render_stock_price_card(stock_info)
-            st.divider()
+            ui.render_stock_price_card(stock_info, avg_cost_eur=stock_kpis.get("avg_cost_basis_eur"))
         else:
             st.warning(f"Could not retrieve live market data for ticker: **{config.STOCK_TICKER}**")
 
-        ui.render_stock_metrics(stock_metrics)
-        if stock_metrics.get("auto_vested_count", 0) > 0:
-            st.info(
-                f"ℹ️ **{stock_metrics['auto_vested_count']} vest(s)** have auto-promoted from your unvested schedule "
-                f"using your historical net deposit ratio. Drop in a fresh broker Stock Statement below anytime to reconcile exact deposited shares."
-            )
         st.divider()
-        ui.render_stock_visualizations(stocks_df, monthly_history_df=monthly_history_df)
+        sc1, sc2 = st.columns([1.2, 1.0])
+        with sc1:
+            st.markdown(
+                "#### 📈 Portfolio Value vs. Vest Cost Basis",
+                help="Historical monthly Mark-to-Market EUR value split into Vest Cost Basis and Unrealized Market Gain.",
+            )
+            ui.render_stock_attribution_chart(stock_analytics["monthly_attribution_df"])
+        with sc2:
+            st.markdown(
+                "#### 🗓️ Upcoming Vesting Runway by Grant",
+                help="Quarterly scheduled after-tax vests color-coded by Grant ID so upcoming vesting cliffs are immediately visible.",
+            )
+            ui.render_stock_runway_by_grant_chart(stock_analytics["upcoming_runway_df"])
+
+        st.divider()
+        ui.render_stock_grants_and_annual_tables(
+            grants_df=stock_analytics["grants_df"],
+            annual_df=stock_analytics["annual_df"],
+            schedule_df=stocks_df,
+        )
+
+        st.divider()
+        st.markdown(
+            "#### 🔮 Sale (fifo CGT) & Price/FX Simulator",
+            help="Simulate selling shares under tax_authority FIFO CGT rules (33% rate, €0 exemption) or stress-test STOCK price & USD/EUR FX changes.",
+        )
+        _render_stock_simulator_fragment(
+            stock_kpis=stock_kpis,
+            held_lots_df=stock_analytics["held_lots_df"],
+            stock_info=stock_info,
+            price_meta=price_meta,
+        )
 
     st.divider()
     with st.expander("📥 Import Broker Exports (broker CSV / Excel)", expanded=False):
