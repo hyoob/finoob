@@ -755,29 +755,13 @@ with tab_pension:
     pen_annual_df = pen_analytics["annual_df"]
     pen_funds_df = pen_analytics["funds_df"]
 
-    p_hdr1, p_hdr2 = st.columns([3, 1])
-    with p_hdr1:
-        if pen_kpis.get("active_fund") and pen_kpis["active_fund"] != "—":
-            st.caption(
-                f"Active Fund: **{pen_kpis['active_fund']}** · "
-                f"NAV: **€{pen_kpis['latest_unit_price_eur']:.3f}** "
-                f"(Avg cost: €{pen_kpis['avg_unit_cost_eur']:.3f}, {pen_kpis['unit_price_gain_pct']:+.1f}%) · "
-                f"{pen_kpis['total_units']:,.2f} units"
-            )
-    with p_hdr2:
-        if st.button(
-            "🔄 Sync from Google Sheet",
-            use_container_width=True,
-            key="sync_pension_gsheet_btn",
-            help="Pulls the latest Pension contributions from Google Sheets into `assets.raw_pension_gsheet`.",
-        ):
-            with st.spinner("Pulling latest Pension rows from Google Sheets..."):
-                ok, msg = assets_service.sync_pension_from_google_sheet()
-            if ok:
-                st.session_state.assets_save_banner = f"🎉 {msg}"
-                st.rerun()
-            else:
-                st.error(f"🚨 {msg}")
+    if pen_kpis.get("active_fund") and pen_kpis["active_fund"] != "—":
+        st.caption(
+            f"Active Fund: **{pen_kpis['active_fund']}** · "
+            f"NAV: **€{pen_kpis['latest_unit_price_eur']:.3f}** "
+            f"(Avg cost: €{pen_kpis['avg_unit_cost_eur']:.3f}, {pen_kpis['unit_price_gain_pct']:+.1f}%) · "
+            f"{pen_kpis['total_units']:,.2f} units"
+        )
 
     ui.render_pension_metrics(pen_kpis)
 
