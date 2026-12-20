@@ -3,6 +3,8 @@ import numpy as np
 import pandas as pd
 
 
+import config
+
 MONTHLY_STATS_COLUMNS = [
     "month",
     "income",
@@ -25,6 +27,8 @@ NET_WORTH_COMPONENTS = [
 INTERNAL_NON_CASHFLOW_CATEGORIES = {
     "Transfer from/to self",
     "Reimbursement",
+    "Virement interne",
+    "Remboursement",
 }
 
 CAPITAL_LENDING_EXPENSE_CATEGORIES = {
@@ -34,8 +38,7 @@ CAPITAL_LENDING_EXPENSE_CATEGORIES = {
 
 CAPITAL_LENDING_EXPENSE_LABELS = {
     "House Mortgage Overpayment",
-    "Major Asset",
-}
+} | set(getattr(config, "CAPITAL_LENDING_EXTRA_LABELS", ()))
 
 CAPITAL_LENDING_INCOME_CATEGORIES = {
     "Loan repayment",
@@ -69,9 +72,10 @@ FIXED_ESSENTIAL_CATEGORIES = {
 }
 
 GIVING_CATEGORIES = {
+    "Giving",
     "Donations",
     "Charity",
-    "Church",
+    "Dons",
 }
 
 
@@ -895,7 +899,7 @@ def build_cash_flow_allocation_summary(tx_df, shown_months=None, exclude_capital
         {"step": "1. Total Income", "type": "Income", "amount": round(total_income), "order": 1},
         {"step": "2. Fixed & Essential", "type": "Outflow", "amount": round(-fixed_val), "order": 2},
         {"step": "3. Discretionary & Lifestyle", "type": "Outflow", "amount": round(-disc_val), "order": 3},
-        {"step": "4. Giving (Donations/Church)", "type": "Outflow", "amount": round(-giving_val), "order": 4},
+        {"step": "4. Giving & Donations", "type": "Outflow", "amount": round(-giving_val), "order": 4},
     ]
     if not exclude_capital_lending and cap_val > 0:
         rows.append({"step": "5. Capital & Lending", "type": "Outflow", "amount": round(-cap_val), "order": 5})
@@ -1331,7 +1335,7 @@ def build_net_worth_projection_df(
         mort_debt = float(bh["total_debt"])
     else:
         prop_val = 0.0
-        mort_debt = max(0.0, prop_val - float(latest.get("home_equity", 0.0) or 0.0))
+        mort_debt = 0.0
 
     # Map future stock vests by YYYY-MM
     vest_df, _ = build_upcoming_vesting_schedule(stocks_df)

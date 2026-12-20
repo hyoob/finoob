@@ -2,7 +2,7 @@
 """
 Headless daily refresh job for Finoob Stocks & Net Worth.
 
-Fetches the latest STOCK & USDEUR=X monthly/spot prices via yfinance,
+Fetches the latest configured stock & USDEUR=X monthly/spot prices via yfinance,
 auto-promotes any unvested GSU rows whose vest_date <= TODAY,
 rebuilds `assets.stocks` and `reporting.table_net_worth`, and pushes
 an updated backup to GCS + BigQuery.

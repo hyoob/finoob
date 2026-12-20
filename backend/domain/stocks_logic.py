@@ -577,7 +577,7 @@ def simulate_fifo_sale(
 
 
 def simulate_price_fx_scenario(kpis: dict, sim_goog_usd: float, sim_usd_eur: float) -> dict:
-    """Revalues vested & unvested holdings under a hypothetical STOCK USD price and USD/EUR FX rate."""
+    """Revalues vested & unvested holdings under a hypothetical USD stock price and USD/EUR FX rate."""
     sim_eur = float(sim_goog_usd) * float(sim_usd_eur)
     net_sh = float(kpis.get("net_shares_held", 0.0) or 0.0)
     unv_gsus = float(kpis.get("unvested_gsus", 0.0) or 0.0)

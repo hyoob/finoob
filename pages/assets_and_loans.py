@@ -611,7 +611,7 @@ if tab_stocks is not None:
             st.divider()
             st.markdown(
                 "#### 🔮 Sale (fifo CGT) & Price/FX Simulator",
-                help="Simulate selling shares under tax_authority FIFO CGT rules (33% rate, €0 exemption) or stress-test STOCK price & USD/EUR FX changes.",
+                help=f"Simulate selling shares under tax_authority FIFO CGT rules (33% rate, €0 exemption) or stress-test {config.STOCK_TICKER} price & USD/EUR FX changes.",
             )
             _render_stock_simulator_fragment(
                 stock_kpis=stock_kpis,

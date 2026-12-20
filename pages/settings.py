@@ -129,7 +129,7 @@ if db_path and os.path.exists(db_path):
         st.download_button(
             label=i18n.t("settings.download_btn"),
             data=db_bytes,
-            file_name=f"backup_bucket_{today_str}.duckdb",
+            file_name=f"finoob_export_{today_str}.duckdb",
             mime="application/octet-stream",
             use_container_width=False,
         )

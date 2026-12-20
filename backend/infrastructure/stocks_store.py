@@ -5,7 +5,7 @@ Tables in `assets` schema:
   - `assets.stock_vests`:          Realized broker vests (deduplicated by `purno`).
   - `assets.stock_unvested`:       Future vesting schedule from broker export or manual edits.
   - `assets.stock_sales`:          Optional manual log of share sales/adjustments.
-  - `assets.stock_prices_monthly`: Cached monthly month-end & spot STOCK/USD/EUR prices from yfinance.
+  - `assets.stock_prices_monthly`: Cached monthly month-end & spot stock/USD/EUR prices from yfinance.
   - `assets.stocks`:               Materialized unified schedule (Realized + Auto-Vested + Unvested)
                                    preserving backwards compatibility for UI & Dashboard projections.
 
@@ -429,7 +429,7 @@ def get_effective_deposit_ratio(con: duckdb.DuckDBPyConnection) -> float:
 
 
 def get_latest_goog_eur(con: duckdb.DuckDBPyConnection) -> float:
-    """Returns latest cached STOCK EUR price from `assets.stock_prices_monthly`."""
+    """Returns latest cached stock EUR price from `assets.stock_prices_monthly`."""
     rows = con.execute(
         "SELECT goog_eur FROM assets.stock_prices_monthly ORDER BY is_latest DESC, month DESC LIMIT 1"
     ).fetchall()

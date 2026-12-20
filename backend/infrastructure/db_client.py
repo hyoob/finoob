@@ -1539,9 +1539,9 @@ def refresh_stock_prices_and_vesting(
     env: str | None = None,
 ) -> tuple[bool, str, dict]:
     """
-    Fetches latest monthly + spot STOCK & USDEUR prices from yfinance, updates
+    Fetches latest monthly + spot stock & USDEUR prices from yfinance, updates
     `assets.stock_prices_monthly`, promotes any newly-vested unvested rows,
-    rebuilds `assets.stocks` & `reporting.table_net_worth`, and backs up to GCS/BQ.
+    rebuilds `assets.stocks` & `reporting.table_net_worth`, and backs up to cloud storage.
     """
     _ensure_db_files()
     target_env = (env or config.ENV or "prod").lower()

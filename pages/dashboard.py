@@ -254,7 +254,7 @@ def _render_projection_simulator_fragment(
         max(0.0, float(pulse_metrics.get("t12m_avg_income", 0.0) - pulse_metrics.get("t12m_avg_core_spend", 0.0))),
         -1,
     )
-    fallback_sav = 0.0 if not config.is_family_mode() else 300.0
+    fallback_sav = 0.0
 
     # Build dynamic control columns showing only enabled asset-class assumptions
     active_controls = ["horizon", "cash_sav"]
@@ -307,7 +307,7 @@ def _render_projection_simulator_fragment(
                 "Monthly Pension Contrib (€/mo)",
                 min_value=0.0,
                 max_value=5000.0,
-                value=0.0 if not config.is_family_mode() else 0.0,
+                value=0.0,
                 step=50.0,
                 key="dash_sim_pen_contrib",
             )
@@ -745,7 +745,7 @@ with tab_spend:
             delta_color="off",
         )
         b_col4.metric(
-            i18n.t("dash.kpi.giving") if config.is_family_mode() else "🤝 Giving (Donations / Church)",
+            i18n.t("dash.kpi.giving"),
             f"€{round(giv_s / m_cnt):,.0f}/mo",
             delta=f"{(giv_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}%",
             delta_color="off",

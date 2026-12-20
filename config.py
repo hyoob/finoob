@@ -55,8 +55,10 @@ SHM_BASE_DIR = "/dev/shm/finoob" if os.path.isdir("/dev/shm") else os.path.join(
 # --- Database & Cloud Backup Configuration ---
 _gcp_sa = _safe_secret_get("gcp_service_account", {}) or {}
 _bq_cfg = _safe_secret_get("bigquery", {}) or {}
+_stocks_cfg = _safe_secret_get("stocks", {}) or {}
+_analytics_cfg = _safe_secret_get("analytics", {}) or {}
 BQ_PROJECT_ID = _gcp_sa.get("project_id", "finoob") if isinstance(_gcp_sa, dict) else "finoob"
-GCS_BACKUP_BUCKET = _bq_cfg.get("gcs_backup_bucket", "backup_bucket") if isinstance(_bq_cfg, dict) else "backup_bucket"
+GCS_BACKUP_BUCKET = _bq_cfg.get("gcs_backup_bucket", "") if isinstance(_bq_cfg, dict) else ""
 DEV_DATASET_ID = "dev"
 
 # Production vs. Dev Sandbox Table IDs (all dev sandbox tables live in `finoob.dev.*`)
@@ -93,7 +95,16 @@ PENSION_MONTHLY_VIEW_ID = f"{BQ_PROJECT_ID}.assets.view_pension_monthly"
 PENSION_RAW_TABLE_ID = f"{BQ_PROJECT_ID}.assets.raw_pension_gsheet"
 STOCKS_TABLE_ID = f"{BQ_PROJECT_ID}.assets.stocks"
 SETTINGS_TABLE_ID = f"{BQ_PROJECT_ID}.settings.dim_config"
-STOCK_TICKER = "STOCK"
+STOCK_TICKER = (
+    os.environ.get("FINOOB_STOCK_TICKER")
+    or (_stocks_cfg.get("ticker") if isinstance(_stocks_cfg, dict) else None)
+    or "STOCK"
+).strip().upper()
+CAPITAL_LENDING_EXTRA_LABELS = tuple(
+    str(x).strip()
+    for x in (_analytics_cfg.get("capital_expense_labels", []) if isinstance(_analytics_cfg, dict) else [])
+    if str(x).strip()
+)
 
 
 def get_active_env() -> str:

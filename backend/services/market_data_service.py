@@ -5,9 +5,11 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 
+import config
+
 
 def fetch_goog_eur_monthly_history(
-    ticker: str = "STOCK",
+    ticker: str | None = None,
     fx_ticker: str = "USDEUR=X",
     start_date: str = "2021-05-01",
 ) -> tuple[pd.DataFrame, dict]:
@@ -19,6 +21,7 @@ def fetch_goog_eur_monthly_history(
         (monthly_df, spot_info) where `monthly_df` has columns:
         ['month', 'price_date', 'goog_usd', 'usd_eur', 'goog_eur', 'is_latest', 'updated_at']
     """
+    ticker = ticker or config.STOCK_TICKER
     goog_hist = yf.Ticker(ticker).history(start=start_date, auto_adjust=False)
     fx_hist = yf.Ticker(fx_ticker).history(start=start_date, auto_adjust=False)
 

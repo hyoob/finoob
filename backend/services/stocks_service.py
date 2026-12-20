@@ -79,7 +79,7 @@ def get_stock_sales() -> pd.DataFrame:
 
 
 def get_latest_stock_price_meta() -> dict:
-    """Returns metadata on the most recent cached STOCK/EUR market price."""
+    """Returns metadata on the most recent cached stock/EUR market price."""
     try:
         rows = db_client.run_query(queries.get_latest_stock_price_meta_query())
         return rows[0] if rows else {}
@@ -115,7 +115,7 @@ def save_stock_sales(sales_df: pd.DataFrame) -> tuple[bool, str]:
 
 
 def refresh_prices_and_vesting() -> tuple[bool, str, dict]:
-    """Refreshes STOCK/USDEUR prices from yfinance, auto-promotes passed vests, and updates Net Worth."""
+    """Refreshes stock/USDEUR prices from yfinance, auto-promotes passed vests, and updates Net Worth."""
     ok, msg, info = db_client.refresh_stock_prices_and_vesting(trigger_backup=True, background_backup=True)
     if ok:
         st.cache_data.clear()

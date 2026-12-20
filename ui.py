@@ -809,7 +809,7 @@ def render_stock_attribution_chart(monthly_attribution_df: pd.DataFrame):
         {"field": "cost_basis_eur", "type": "quantitative", "title": "Cost Basis (€)", "format": ",.0f"},
         {"field": "unrealized_gain_eur", "type": "quantitative", "title": "Unrealized Gain (€)", "format": "+,.0f"},
         {"field": "net_shares_held", "type": "quantitative", "title": "Net Shares Held", "format": ",.2f"},
-        {"field": "goog_eur", "type": "quantitative", "title": "STOCK Close (€)", "format": ",.2f"},
+        {"field": "goog_eur", "type": "quantitative", "title": f"{config.STOCK_TICKER} Close (€)", "format": ",.2f"},
     ]
 
     spec = {
