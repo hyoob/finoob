@@ -1447,10 +1447,78 @@ def _render_single_account_editor_and_save(new_transactions, warning, latest_bq_
                 st.error(f"🚨 Net worth table update failed: {error_msg}")
 
 
+def _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_map"):
+    """Renders Open Banking account mapping rows, including 1-click new account creation."""
+    CREATE_NEW_SENTINEL = "__CREATE_NEW__"
+    owner_options = accounts_service.get_owner_options(config.OWNERS_TABLE_ID)
+    default_bank_hint = str(st.session_state.get("eb_last_selected_bank_name") or "Bank")
+    options_list = [CREATE_NEW_SENTINEL] + list(account_map.keys())
+
+    for idx, eb_acc in enumerate(eb_accounts):
+        uid = eb_acc.get("uid")
+        iban = (eb_acc.get("account_id") or {}).get("iban") or eb_acc.get("iban") or "N/A"
+        raw_name = eb_acc.get("name") or eb_acc.get("details") or f"{default_bank_hint} Account"
+        curr = eb_acc.get("currency", "EUR")
+
+        m1, m2, m3 = st.columns([2, 2.2, 1.1])
+        m1.markdown(f"**{raw_name}** (`{iban}` - {curr})  \nUID: `{uid}`")
+
+        default_idx = 0 if not account_map else 1
+        target_acc = m2.selectbox(
+            "Map to Finoob Account:",
+            options=options_list,
+            index=default_idx,
+            format_func=lambda k: "➕ Create New Account" if k == CREATE_NEW_SENTINEL else f"{account_map[k]} ({k})",
+            key=f"{key_prefix}_target_{idx}",
+        )
+
+        new_acc_name = raw_name
+        new_acc_owner = owner_options[0] if owner_options else "Joint"
+        if target_acc == CREATE_NEW_SENTINEL:
+            nc1, nc2 = m2.columns([1.4, 1.0])
+            new_acc_name = nc1.text_input(
+                "New Account Name",
+                value=str(raw_name),
+                key=f"{key_prefix}_new_name_{idx}",
+            )
+            new_acc_owner = nc2.selectbox(
+                "Owner",
+                options=owner_options,
+                key=f"{key_prefix}_new_owner_{idx}",
+            )
+
+        m3.write("")
+        btn_label = "➕ Create & Link" if target_acc == CREATE_NEW_SENTINEL else "🔗 Save Mapping"
+        if m3.button(btn_label, key=f"{key_prefix}_save_{idx}", type="primary", use_container_width=True):
+            if target_acc == CREATE_NEW_SENTINEL:
+                ok, msg = accounts_service.create_and_link_open_banking_account(
+                    account_name=new_acc_name,
+                    bank_name=default_bank_hint,
+                    account_uid=uid,
+                    valid_until=valid_until,
+                    iban=iban,
+                    owner=new_acc_owner,
+                )
+                if ok:
+                    st.success(f"✅ {msg}")
+                    st.rerun()
+                else:
+                    st.error(f"🚨 {msg}")
+            else:
+                if accounts_service.link_enable_banking_account(
+                    target_acc, uid, valid_until=valid_until, iban=iban
+                ):
+                    st.success(f"Linked `{iban}` → **{account_map[target_acc]}**!")
+                    st.cache_data.clear()
+                else:
+                    st.error("Failed to save mapping.")
+
+
 # === AUTOMATIC OPEN BANKING OAUTH CALLBACK HANDLER ===
 if enable_banking_client.is_configured():
     _incoming_oauth_code = st.session_state.pop("eb_pending_oauth_code", None)
-    if not _incoming_oauth_code and st.query_params.get("code"):
+    _incoming_state = str(st.query_params.get("state") or "")
+    if not _incoming_oauth_code and st.query_params.get("code") and not _incoming_state.startswith("gauth:"):
         _incoming_oauth_code = str(st.query_params.get("code")).strip()
         st.query_params.clear()
 
@@ -1481,30 +1549,8 @@ if enable_banking_client.is_configured():
                     "and selected on the bank's consent screen."
                 )
             else:
-                st.caption("Map each authorized bank account below to its corresponding Finoob account:")
-                for _b_idx, _eb_acc in enumerate(_banner_accs):
-                    _uid = _eb_acc.get("uid")
-                    _iban = (_eb_acc.get("account_id") or {}).get("iban") or _eb_acc.get("iban") or "N/A"
-                    _name = _eb_acc.get("name") or _eb_acc.get("details") or "Account"
-                    _curr = _eb_acc.get("currency", "EUR")
-
-                    bm1, bm2, bm3 = st.columns([2, 2, 1])
-                    bm1.markdown(f"**{_name}** (`{_iban}` - {_curr})  \nUID: `{_uid}`")
-                    _target_acc = bm2.selectbox(
-                        "Map to Finoob Account:",
-                        options=list(account_map.keys()),
-                        format_func=lambda k: f"{account_map[k]} ({k})",
-                        key=f"eb_banner_map_target_{_b_idx}",
-                    )
-                    bm3.write("")
-                    if bm3.button("🔗 Save Mapping", key=f"eb_banner_save_map_{_b_idx}", type="primary", use_container_width=True):
-                        if accounts_service.link_enable_banking_account(
-                            _target_acc, _uid, valid_until=_banner_valid_until, iban=_iban
-                        ):
-                            st.success(f"Linked `{_iban}` → **{account_map[_target_acc]}**!")
-                            st.cache_data.clear()
-                        else:
-                            st.error("Failed to save mapping.")
+                st.caption("Map each authorized bank account below to an existing or newly created Finoob account:")
+                _render_eb_account_mapper(_banner_accs, _banner_valid_until, key_prefix="eb_banner_map")
 
 
 # === TOP-LEVEL WORKFLOW TABS ===
@@ -2066,8 +2112,8 @@ with tab_csv:
 if tab_conn is not None:
     with tab_conn:
         st.subheader(
-            "🔗 Manage Open Banking Connections (bank_a, bank_c, bank_b)",
-            help="Authorize a 180-day Open Banking session with your bank and map its accounts to your Finoob accounts.",
+            "🔗 Manage Open Banking Connections",
+            help="Authorize a 180-day Open Banking session with any supported EU bank and map its accounts to your Finoob accounts.",
         )
 
         # Show current connection status table
@@ -2087,30 +2133,53 @@ if tab_conn is not None:
             )
 
         st.divider()
-        c1, c2 = st.columns([2, 1])
-        bank_labels = {
-            "bank_c": "bank_c (IE)",
-            "bank_a": "bank_a (IE)",
-            "bank_b": "bank_b de region (FR)",
-        }
-        selected_bank = c1.selectbox(
-            "1. Select Bank to Authorize:",
-            options=list(bank_labels.keys()),
-            format_func=lambda k: bank_labels[k],
-            key="eb_bank_select",
+        from backend import i18n
+
+        default_cc = "FR" if i18n.get_language() == "fr" else "IE"
+        cc_codes = [c for c, _ in enable_banking_client.EU_COUNTRY_OPTIONS]
+        cc_labels = dict(enable_banking_client.EU_COUNTRY_OPTIONS)
+
+        c0, c1, c2 = st.columns([1.0, 2.2, 1.1])
+        selected_country = c0.selectbox(
+            i18n.t("ob.country_label"),
+            options=cc_codes,
+            index=cc_codes.index(default_cc) if default_cc in cc_codes else 0,
+            format_func=lambda c: cc_labels.get(c, c),
+            key="eb_country_select",
+        )
+
+        try:
+            aspsp_list = enable_banking_client.list_aspsps(selected_country)
+        except Exception as _aspsp_err:
+            st.warning(f"Could not fetch live bank list for {selected_country} ({_aspsp_err}); using presets.")
+            aspsp_list = [
+                v for v in enable_banking_client.ASPSP_REGISTRY.values()
+                if v["country"] == selected_country
+            ] or list(enable_banking_client.ASPSP_REGISTRY.values())
+
+        bank_names = [a["name"] for a in aspsp_list]
+        selected_bank_name = c1.selectbox(
+            i18n.t("ob.bank_label"),
+            options=bank_names,
+            key="eb_dynamic_bank_select",
         )
         c2.write("")
-        if c2.button("🔑 Generate Auth Link", key="eb_gen_link_btn", use_container_width=True):
+        if c2.button(i18n.t("ob.connect_btn"), key="eb_gen_link_btn", type="primary", use_container_width=True):
             try:
-                auth_resp = enable_banking_client.start_authorization(selected_bank)
+                auth_resp = enable_banking_client.start_authorization(
+                    aspsp_name=selected_bank_name,
+                    country_code=selected_country,
+                )
                 st.session_state.eb_auth_url = auth_resp.get("url")
+                st.session_state.eb_last_selected_bank_name = selected_bank_name
             except Exception as e:
                 st.error(f"Failed to generate link: {e}")
 
         _configured_redirect_url = enable_banking_client.get_redirect_url()
         if st.session_state.get("eb_auth_url"):
+            shown_bank = st.session_state.get("eb_last_selected_bank_name") or selected_bank_name
             st.info(
-                f"👉 **[Click here to authorize with {bank_labels[selected_bank]}]({st.session_state.eb_auth_url})**\n\n"
+                f"👉 **[Click here to authorize with {shown_bank} ({selected_country})]({st.session_state.eb_auth_url})**\n\n"
                 f"After approving in your bank app, your browser will redirect to `{_configured_redirect_url}?code=...` "
                 "and Finoob will **automatically activate the session**. "
                 "*(Or if you authorized on a different device, paste the redirect URL or `code` below)*:"
@@ -2138,7 +2207,7 @@ if tab_conn is not None:
                         "1. **Enable Banking Whitelist (Restricted Mode):** In Enable Banking's personal/restricted tier, "
                         "you must first link/whitelist the bank account inside the **Enable Banking Control Panel** "
                         "(*Application → Link accounts*) before authorizing it via the API. Any account not whitelisted there is filtered out.\n"
-                        "2. **bank_c Account Selection:** Make sure the EUR account checkbox was ticked on bank_c's consent screen."
+                        "2. **Account Selection:** Make sure the EUR account checkbox was ticked on your bank's consent screen."
                     )
             except Exception as e:
                 st.error(f"Could not create session: {e}")
@@ -2148,30 +2217,7 @@ if tab_conn is not None:
             valid_until = session_data.get("access", {}).get("valid_until", "")
             eb_accounts = session_data.get("accounts", [])
             st.markdown("#### 3. Map Bank Accounts to Finoob Accounts")
-
-            for idx, eb_acc in enumerate(eb_accounts):
-                uid = eb_acc.get("uid")
-                iban = (eb_acc.get("account_id") or {}).get("iban") or eb_acc.get("iban") or "N/A"
-                name = eb_acc.get("name") or eb_acc.get("details") or "Account"
-                currency = eb_acc.get("currency", "EUR")
-
-                m1, m2, m3 = st.columns([2, 2, 1])
-                m1.markdown(f"**{name}** (`{iban}` - {currency})  \nUID: `{uid}`")
-                target_finoob_acc = m2.selectbox(
-                    "Map to Finoob Account:",
-                    options=list(account_map.keys()),
-                    format_func=lambda k: f"{account_map[k]} ({k})",
-                    key=f"eb_map_target_{idx}",
-                )
-                if m3.button("🔗 Save Mapping", key=f"eb_save_map_{idx}"):
-                    saved = accounts_service.link_enable_banking_account(
-                        target_finoob_acc, uid, valid_until=valid_until, iban=iban
-                    )
-                    if saved:
-                        st.success(f"Linked `{iban}` → **{account_map[target_finoob_acc]}**!")
-                        st.cache_data.clear()
-                    else:
-                        st.error("Failed to save mapping.")
+            _render_eb_account_mapper(eb_accounts, valid_until, key_prefix="eb_tab_map")
 
 if "pending_rule_toast" in st.session_state:
     st.toast(st.session_state.pop("pending_rule_toast"), icon="⚡")
