@@ -64,8 +64,10 @@ def display_status_message():
         st.session_state.status_message = None
 
 def display_title(env):
-    """Displays the app title with color coding based on environment."""
-    if env == "dev":
+    """Displays the app title with color coding based on environment (clean in family mode)."""
+    if config.is_family_mode():
+        st.markdown("# 🚀 Finoob")
+    elif env == "dev":
         st.markdown("# 🚀 Finoob :green[Development]")
     else:
         st.markdown("# 🚀 Finoob :red[Production]")
@@ -201,7 +203,60 @@ def init_page(page_title_suffix=None):
     # 1. Sync environment from session state
     current_env = config.sync_environment()
 
-    # 2. Sidebar Environment & Cloud Backup Controls
+    # 2. Sidebar Controls (Family Mode vs. Personal Mode)
+    if config.is_family_mode():
+        from backend import i18n
+        from backend.infrastructure import storage_backend, user_context
+        from backend.services import settings_service
+
+        hh_settings = settings_service.get_household_settings()
+        ctx = user_context.get_current_context()
+        with st.sidebar:
+            st.divider()
+            who = ctx.display_name or ctx.email or ""
+            if who:
+                st.caption(f"👤 {i18n.t('sidebar.signed_in_as')}: **{who}**")
+
+            # Drive sync status badge + manual sync trigger
+            sync_info = storage_backend.get_sync_status()
+            if sync_info.get("status") == "error":
+                st.error(f"⚠️ {i18n.t('sidebar.drive_error')}: {sync_info.get('error', '')}")
+            elif sync_info.get("last_sync_utc"):
+                st.caption(f"☁️ {i18n.t('sidebar.drive_synced')} · `{sync_info['last_sync_utc']}`")
+            else:
+                st.caption(f"☁️ {i18n.t('sidebar.drive_synced')}")
+
+            if st.button(i18n.t("sidebar.drive_sync_now"), use_container_width=True, key="sidebar_drive_sync_btn"):
+                with st.spinner(i18n.t("sidebar.drive_syncing")):
+                    ok, msg = storage_backend.sync_after_write(reason="manual_drive_sync", background=False)
+                if ok:
+                    st.toast(f"☁️ {msg}", icon="✅")
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+            # Quick Language toggle (FR / EN)
+            cur_lang = hh_settings.get("language", "en")
+            lang_opts = ["fr", "en"]
+            new_lang = st.radio(
+                i18n.t("sidebar.language"),
+                options=lang_opts,
+                index=lang_opts.index(cur_lang) if cur_lang in lang_opts else 0,
+                format_func=lambda c: "🇫🇷 FR" if c == "fr" else "🇬🇧 EN",
+                horizontal=True,
+                key="sidebar_lang_radio",
+            )
+            if new_lang != cur_lang:
+                settings_service.save_household_settings({"language": new_lang})
+                st.rerun()
+
+            if st.button(i18n.t("sidebar.sign_out"), use_container_width=True, key="sidebar_sign_out_btn"):
+                st.session_state["finoob_trigger_logout"] = True
+                st.rerun()
+
+        display_title(config.ENV)
+        return
+
     with st.sidebar:
         st.divider()
         env_options = ["dev", "prod"]

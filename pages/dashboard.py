@@ -390,7 +390,22 @@ stocks_df = bundle["stocks_df"]
 mortgage_schedule_df = bundle["mortgage_schedule_df"]
 
 if raw_monthly_df.empty:
-    st.info("No monthly financial data available in `reporting.view_monthly_finance`.")
+    from backend import i18n
+
+    st.subheader(i18n.t("onboarding.title"))
+    st.markdown(
+        f"{i18n.t('onboarding.step1')}\n\n"
+        f"{i18n.t('onboarding.step2')}\n\n"
+        f"{i18n.t('onboarding.step3')}"
+    )
+    ob_c1, ob_c2 = st.columns([1.2, 1.2])
+    with ob_c1:
+        if st.button(i18n.t("onboarding.cta_import"), type="primary", use_container_width=True):
+            st.switch_page("pages/import_sync.py")
+    if config.is_family_mode():
+        with ob_c2:
+            if st.button(i18n.t("onboarding.cta_settings"), use_container_width=True):
+                st.switch_page("pages/settings.py")
     st.stop()
 
 # --- Global Top Controls Bar ---
