@@ -19,51 +19,85 @@ def _get_snapshot_date(events_df):
             snapshot_date = max(snapshot_date, valid_dates.max())
     return snapshot_date
 
-def calculate_amortization_schedule(principal, annual_rate_pct, monthly_payment, start_date, events=None, monthly_extra_payment=0):
+def calculate_contractual_monthly_payment(principal: float, annual_rate_pct: float, term_years: float) -> float:
+    """Computes standard level annuity monthly payment for a given principal, rate (%), and term (years)."""
+    p = float(principal or 0.0)
+    n = int(round(float(term_years or 0.0) * 12))
+    if p <= 0 or n <= 0:
+        return 0.0
+    r = float(annual_rate_pct or 0.0) / 100.0 / 12.0
+    if r <= 0:
+        return round(p / n, 2)
+    factor = (1.0 + r) ** n
+    return round(p * (r * factor) / (factor - 1.0), 2)
+
+
+def calculate_amortization_schedule(
+    principal,
+    annual_rate_pct,
+    monthly_payment,
+    start_date,
+    events=None,
+    monthly_extra_payment=0,
+    annual_lump_sum_eur=0.0,
+    annual_lump_sum_pct=0.0,
+    annual_cap_pct=None,
+    enforce_cap=False,
+    reversion_after_years=0,
+    reversion_rate_pct=None,
+):
     """
     Generates an amortization schedule based on simulation inputs.
+    Supports optional recurring annual lump sums (fixed EUR or % of remaining balance),
+    optional annual ERC-free overpayment cap (%), and optional post-fixed-term rate reversion.
     Returns a DataFrame with the schedule or an empty DataFrame if inputs are invalid.
     """
     principal = float(principal)
     rate_pct = float(annual_rate_pct)
     payment = float(monthly_payment)
     extra_payment = float(monthly_extra_payment)
-    
+    ann_lump_eur = max(0.0, float(annual_lump_sum_eur or 0.0))
+    ann_lump_pct = max(0.0, float(annual_lump_sum_pct or 0.0))
+    cap_pct = float(annual_cap_pct) if (annual_cap_pct is not None and float(annual_cap_pct) > 0) else None
+    rev_months = max(0, int(reversion_after_years or 0)) * 12
+
     if principal <= 0 or payment <= 0:
         return pd.DataFrame()
 
     monthly_rate = rate_pct / 100 / 12
-    
-    # Infinite loop protection: Payment must cover interest
-    # If monthly interest is greater than payment, the loan never pays off.
-    if principal * monthly_rate >= (payment + extra_payment):
+
+    # Infinite loop protection: effective yearly inflows must cover initial yearly interest
+    if principal * monthly_rate >= (payment + extra_payment + (ann_lump_eur / 12.0) + (principal * ann_lump_pct / 100.0 / 12.0)):
         return pd.DataFrame()
 
     schedule = []
     balance = principal
     cumulative_interest = 0.0
     cumulative_principal = 0.0
-    
-    # Convert start_date to Timestamp for easy arithmetic
+    cumulative_lump_sums = 0.0
+
     current_date = pd.to_datetime(start_date)
-
-    # Safety cap: 100 years (1200 months) to prevent infinite loops in edge cases
-    max_months = 1200 
-
-    # Prepare events queue
+    max_months = 1200
     event_list = _prepare_event_list(events)
-    
-    for _ in range(max_months):
-        # Process events that happen on or before this payment date
-        while event_list and event_list[0]['date'] <= current_date:
+
+    for month_idx in range(max_months):
+        # Apply post-fixed-term rate reversion if configured
+        if rev_months > 0 and month_idx == rev_months and reversion_rate_pct is not None:
+            monthly_rate = float(reversion_rate_pct) / 100.0 / 12.0
+
+        # Process explicit one-off events on or before this payment date
+        lump_sum_this_month = 0.0
+        while event_list and event_list[0]["date"] <= current_date:
             ev = event_list.pop(0)
-            val = float(ev['value'])
-            etype = ev['event_type']
-            
+            val = float(ev["value"])
+            etype = ev["event_type"]
+
             if etype == "Lump Sum Payment":
-                balance -= val
-                # Treat lump sum as principal paid for cumulative stats
-                cumulative_principal += val
+                applied = min(balance, max(0.0, val))
+                balance -= applied
+                cumulative_principal += applied
+                cumulative_lump_sums += applied
+                lump_sum_this_month += applied
             elif etype == "New Monthly Payment":
                 payment = val
             elif etype == "New Interest Rate":
@@ -71,32 +105,170 @@ def calculate_amortization_schedule(principal, annual_rate_pct, monthly_payment,
 
         if balance <= 0.01:
             break
-            
+
         interest_payment = balance * monthly_rate
-        principal_payment = (payment + extra_payment) - interest_payment
-        
+        total_reg = payment + extra_payment
+        principal_payment = total_reg - interest_payment
+
         # Handle final payment (don't overpay)
+        actual_reg_paid = total_reg
         if balance < principal_payment:
             principal_payment = balance
-            payment = principal_payment + interest_payment
-        
+            actual_reg_paid = principal_payment + interest_payment
+
         balance -= principal_payment
         cumulative_interest += interest_payment
         cumulative_principal += principal_payment
-        
-        schedule.append({
-            "month": current_date,
-            "balance": balance,
-            "monthly_total_paid": payment + extra_payment,
-            "monthly_principal": principal_payment,
-            "monthly_interest": interest_payment,
-            "cumulative_principal": cumulative_principal,
-            "cumulative_interest": cumulative_interest
-        })
-        
+
+        # Apply recurring annual lump sum at each 12-month anniversary (end of each mortgage year)
+        cap_exceeded = False
+        if balance > 0.01 and ((month_idx + 1) % 12 == 0) and (ann_lump_eur > 0 or ann_lump_pct > 0):
+            desired_lump = ann_lump_eur if ann_lump_eur > 0 else (balance * (ann_lump_pct / 100.0))
+            in_fixed_period = (rev_months == 0) or (month_idx < rev_months)
+            if cap_pct is not None and in_fixed_period:
+                max_allowed = balance * (cap_pct / 100.0)
+                if desired_lump > max_allowed + 0.01:
+                    cap_exceeded = True
+                    if enforce_cap:
+                        desired_lump = max_allowed
+            applied_lump = min(balance, max(0.0, desired_lump))
+            balance -= applied_lump
+            cumulative_principal += applied_lump
+            cumulative_lump_sums += applied_lump
+            lump_sum_this_month += applied_lump
+
+        schedule.append(
+            {
+                "month": current_date,
+                "balance": round(max(0.0, balance), 2),
+                "monthly_total_paid": round(actual_reg_paid + lump_sum_this_month, 2),
+                "monthly_principal": round(principal_payment + lump_sum_this_month, 2),
+                "monthly_interest": round(interest_payment, 2),
+                "lump_sum_paid": round(lump_sum_this_month, 2),
+                "cap_exceeded": cap_exceeded,
+                "cumulative_principal": round(cumulative_principal, 2),
+                "cumulative_interest": round(cumulative_interest, 2),
+            }
+        )
+
+        if balance <= 0.01:
+            break
+
         current_date = current_date + pd.DateOffset(months=1)
-        
+
     return pd.DataFrame(schedule)
+
+
+def solve_equivalent_annual_lump_sums(
+    principal: float,
+    sim_rate_pct: float,
+    sim_payment: float,
+    start_date,
+    baseline_df: pd.DataFrame,
+    baseline_payment: float,
+    events=None,
+    monthly_extra_payment: float = 0.0,
+    reversion_after_years: int = 0,
+    reversion_rate_pct: float | None = None,
+    annual_cap_pct: float | None = 10.0,
+    enforce_cap: bool = False,
+) -> dict:
+    """
+    Goal-seek solver answering: under a simulated rate/payment (e.g. a new fixed-rate switch),
+    what recurring annual lump sum (€/yr) is needed to:
+      1. Match the baseline's remaining total interest
+      2. Match the baseline's payoff duration
+      3. Keep total annual cash outflow identical to the baseline monthly payment
+    """
+    out = {
+        "valid": False,
+        "year1_cap_eur": round(float(principal) * (float(annual_cap_pct) / 100.0), 0) if annual_cap_pct else None,
+        "zero_lump_interest": 0.0,
+        "zero_lump_months": 0,
+        "interest_diff_at_zero": 0.0,
+        "lump_to_match_interest": None,
+        "lump_to_match_payoff": None,
+        "same_cashflow_lump": 0.0,
+        "same_cashflow_interest_saved": 0.0,
+        "same_cashflow_years_saved": 0.0,
+        "same_cashflow_payoff": "—",
+    }
+    if baseline_df is None or baseline_df.empty or principal <= 0 or sim_payment <= 0:
+        return out
+
+    base_interest = float(baseline_df["monthly_interest"].sum())
+    base_months = int(len(baseline_df))
+
+    def _run(ann_eur: float) -> pd.DataFrame:
+        return calculate_amortization_schedule(
+            principal=principal,
+            annual_rate_pct=sim_rate_pct,
+            monthly_payment=sim_payment,
+            start_date=start_date,
+            events=events,
+            monthly_extra_payment=monthly_extra_payment,
+            annual_lump_sum_eur=ann_eur,
+            annual_cap_pct=annual_cap_pct,
+            enforce_cap=enforce_cap,
+            reversion_after_years=reversion_after_years,
+            reversion_rate_pct=reversion_rate_pct,
+        )
+
+    zero_df = _run(0.0)
+    if zero_df.empty:
+        return out
+
+    zero_int = float(zero_df["monthly_interest"].sum())
+    zero_mo = int(len(zero_df))
+    out["valid"] = True
+    out["zero_lump_interest"] = round(zero_int, 0)
+    out["zero_lump_months"] = zero_mo
+    out["interest_diff_at_zero"] = round(base_interest - zero_int, 0)  # positive = already cheaper than baseline
+
+    # 1. Solve for annual lump sum to match baseline remaining interest
+    if zero_int <= base_interest + 1.0:
+        out["lump_to_match_interest"] = 0.0
+    else:
+        lo, hi = 0.0, float(principal)
+        hi_df = _run(hi)
+        if not hi_df.empty and float(hi_df["monthly_interest"].sum()) <= base_interest:
+            for _ in range(32):
+                mid = 0.5 * (lo + hi)
+                mid_df = _run(mid)
+                if not mid_df.empty and float(mid_df["monthly_interest"].sum()) <= base_interest:
+                    hi = mid
+                else:
+                    lo = mid
+            out["lump_to_match_interest"] = round(hi, 0)
+
+    # 2. Solve for annual lump sum to match baseline payoff duration (months)
+    if zero_mo <= base_months:
+        out["lump_to_match_payoff"] = 0.0
+    else:
+        lo, hi = 0.0, float(principal)
+        hi_df = _run(hi)
+        if not hi_df.empty and len(hi_df) <= base_months:
+            for _ in range(32):
+                mid = 0.5 * (lo + hi)
+                mid_df = _run(mid)
+                if not mid_df.empty and len(mid_df) <= base_months:
+                    hi = mid
+                else:
+                    lo = mid
+            out["lump_to_match_payoff"] = round(hi, 0)
+
+    # 3. Same annual cash-flow equivalent (redirect monthly payment savings into 1 yearly lump sum)
+    monthly_diff = max(0.0, float(baseline_payment) - (float(sim_payment) + float(monthly_extra_payment)))
+    same_cf_lump = round(monthly_diff * 12.0, 0)
+    out["same_cashflow_lump"] = same_cf_lump
+    if same_cf_lump > 0:
+        cf_df = _run(same_cf_lump)
+        if not cf_df.empty:
+            out["same_cashflow_interest_saved"] = round(base_interest - float(cf_df["monthly_interest"].sum()), 0)
+            out["same_cashflow_years_saved"] = round((base_months - len(cf_df)) / 12.0, 1)
+            out["same_cashflow_payoff"] = cf_df.iloc[-1]["month"].strftime("%Y-%m")
+
+    return out
 
 def calculate_summary_metrics(sim_df, baseline_df=None):
     """Calculates high-level KPIs for the simulation."""
