@@ -16,6 +16,8 @@ from google.oauth2 import service_account
 
 import backend.infrastructure.queries as queries
 import backend.infrastructure.stocks_store as stocks_store
+import backend.infrastructure.storage_backend as storage_backend
+import backend.infrastructure.user_context as user_context
 import config
 
 SCOPES = [
@@ -170,7 +172,7 @@ def _perform_gcs_backup_sync(reason: str = "write", env: str = None) -> tuple[bo
         tmp_fd, tmp_path = tempfile.mkstemp(suffix=".duckdb", prefix=f"finoob_{target_env}_snap_")
         os.close(tmp_fd)
         try:
-            with _DB_LOCK:
+            with user_context.get_db_lock(src_db_path):
                 shutil.copy2(src_db_path, tmp_path)
 
             size_bytes = os.path.getsize(tmp_path)
@@ -246,17 +248,26 @@ def _perform_gcs_backup_sync(reason: str = "write", env: str = None) -> tuple[bo
                     pass
 
 
-def backup_prod_db_to_gcs(reason: str = "write", background: bool = True, env: str = None) -> tuple[bool, str]:
+def _backup_personal_db_to_gcs(reason: str = "write", background: bool = True, env: str = None) -> tuple[bool, str]:
     """
-    Triggers a cloud backup of the active DuckDB database (`finoob.duckdb` in PROD, `finoob_dev.duckdb` in DEV)
-    to Google Cloud Storage and mirrors the updated table(s) to BigQuery (`finoob.<schema>.*` in PROD, `finoob.dev.*` in DEV).
+    Personal-mode backup: uploads the active DuckDB database (`finoob.duckdb` in PROD,
+    `finoob_dev.duckdb` in DEV) to Google Cloud Storage and mirrors modified table(s) to BigQuery.
     """
-    target_env = (env or config.ENV or "prod").lower()
+    target_env = (env or config.get_active_env() or "prod").lower()
     if background:
         t = threading.Thread(target=_perform_gcs_backup_sync, args=(reason, target_env), daemon=True)
         t.start()
         return True, f"Cloud backup ({target_env.upper()}) started in background."
     return _perform_gcs_backup_sync(reason=reason, env=target_env)
+
+
+def backup_prod_db_to_gcs(reason: str = "write", background: bool = True, env: str = None) -> tuple[bool, str]:
+    """
+    Routes post-write cloud sync through `storage_backend`:
+      - In `personal` mode: GCS snapshot + BigQuery mirror
+      - In `family_gdrive` mode: per-user Google Drive upload (`Finoob/finoob.duckdb`)
+    """
+    return storage_backend.sync_after_write(reason=reason, background=background, env=env)
 
 
 def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
@@ -272,10 +283,11 @@ def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
             return False, f"No backup found at gs://{config.GCS_BACKUP_BUCKET}/duckdb/finoob_latest.duckdb"
 
         blob.download_to_filename(tmp_path, timeout=60)
-        with _DB_LOCK:
+        with user_context.get_db_lock(config.DUCKDB_PROD_PATH):
             shutil.move(tmp_path, config.DUCKDB_PROD_PATH)
             if also_reset_dev or not os.path.exists(config.DUCKDB_DEV_PATH):
-                shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
+                with user_context.get_db_lock(config.DUCKDB_DEV_PATH):
+                    shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
 
         size_bytes = os.path.getsize(config.DUCKDB_PROD_PATH)
         _write_sync_status("ok", reason="restored_from_gcs", size_bytes=size_bytes)
@@ -290,69 +302,115 @@ def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
                 pass
 
 
-_SCHEMA_MIGRATED = False
+_MIGRATED_DB_PATHS: set[str] = set()
+_MIGRATED_GUARD = threading.Lock()
 
 
-def _ensure_schema_migrations():
-    """Ensures `accounts.dim_accounts` has `owner` and `accounts.dim_owners` exists and is seeded."""
-    global _SCHEMA_MIGRATED
-    if _SCHEMA_MIGRATED:
+def _connect_duckdb(db_path: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+    """
+    Opens a DuckDB connection to `db_path`.
+    In `family_gdrive` mode, immediately disables external file-system access
+    so queries are strictly sandboxed inside that user's DuckDB file.
+    """
+    con = duckdb.connect(db_path, read_only=read_only)
+    if config.is_family_mode():
+        con.execute("SET enable_external_access = false;")
+    return con
+
+
+def _migrate_single_db(db_p: str):
+    """Idempotently ensures latest schema additions exist on a specific DuckDB file."""
+    norm = os.path.abspath(db_p)
+    with _MIGRATED_GUARD:
+        if norm in _MIGRATED_DB_PATHS:
+            return
+    if not os.path.exists(db_p):
         return
-    with _DB_LOCK:
-        for db_p in (config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH):
-            if not os.path.exists(db_p):
-                continue
+    with user_context.get_db_lock(db_p):
+        try:
+            con = _connect_duckdb(db_p)
             try:
-                con = duckdb.connect(db_p)
-                try:
-                    cols = [r[0] for r in con.execute("DESCRIBE accounts.dim_accounts").fetchall()]
-                    if "owner" not in cols:
-                        con.execute("ALTER TABLE accounts.dim_accounts ADD COLUMN owner VARCHAR")
-                    con.execute(
-                        """
-                        UPDATE accounts.dim_accounts
-                        SET owner = 'Joint'
-                        WHERE owner IS NULL OR TRIM(owner) = ''
-                        """
+                cols = [r[0] for r in con.execute("DESCRIBE accounts.dim_accounts").fetchall()]
+                if "owner" not in cols:
+                    con.execute("ALTER TABLE accounts.dim_accounts ADD COLUMN owner VARCHAR")
+                con.execute(
+                    """
+                    UPDATE accounts.dim_accounts
+                    SET owner = 'Joint'
+                    WHERE owner IS NULL OR TRIM(owner) = ''
+                    """
+                )
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS accounts.dim_owners (
+                        owner_name VARCHAR,
+                        sort_order INTEGER,
+                        updated_at TIMESTAMP WITH TIME ZONE
                     )
-                    con.execute(
-                        """
-                        CREATE TABLE IF NOT EXISTS accounts.dim_owners (
-                            owner_name VARCHAR,
-                            sort_order INTEGER,
-                            updated_at TIMESTAMP WITH TIME ZONE
+                    """
+                )
+                existing_owners = {
+                    str(r[0]).strip().lower()
+                    for r in con.execute("SELECT owner_name FROM accounts.dim_owners WHERE owner_name IS NOT NULL").fetchall()
+                    if str(r[0]).strip()
+                }
+                acc_owners = [
+                    str(r[0]).strip()
+                    for r in con.execute(
+                        "SELECT DISTINCT owner FROM accounts.dim_accounts WHERE owner IS NOT NULL AND TRIM(owner) != '' ORDER BY owner"
+                    ).fetchall()
+                ]
+                for candidate in acc_owners + ["Joint"]:
+                    if candidate and candidate.lower() not in existing_owners:
+                        next_ord = len(existing_owners) + 1
+                        con.execute(
+                            "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+                            [candidate, next_ord],
                         )
-                        """
+                        existing_owners.add(candidate.lower())
+                stocks_store.ensure_stocks_schema_in_con(con)
+                con.execute("CREATE SCHEMA IF NOT EXISTS settings;")
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS settings.dim_config (
+                        key VARCHAR PRIMARY KEY,
+                        value VARCHAR,
+                        updated_at TIMESTAMP WITH TIME ZONE
                     )
-                    existing_owners = {
-                        str(r[0]).strip().lower()
-                        for r in con.execute("SELECT owner_name FROM accounts.dim_owners WHERE owner_name IS NOT NULL").fetchall()
-                        if str(r[0]).strip()
-                    }
-                    acc_owners = [
-                        str(r[0]).strip()
-                        for r in con.execute(
-                            "SELECT DISTINCT owner FROM accounts.dim_accounts WHERE owner IS NOT NULL AND TRIM(owner) != '' ORDER BY owner"
-                        ).fetchall()
-                    ]
-                    for candidate in acc_owners + ["Joint"]:
-                        if candidate and candidate.lower() not in existing_owners:
-                            next_ord = len(existing_owners) + 1
-                            con.execute(
-                                "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-                                [candidate, next_ord],
-                            )
-                            existing_owners.add(candidate.lower())
-                    stocks_store.ensure_stocks_schema_in_con(con)
-                finally:
-                    con.close()
-            except Exception as e:
-                print(f"[DuckDB Schema Migration] Warning on {db_p}: {e}")
-    _SCHEMA_MIGRATED = True
+                    """
+                )
+            finally:
+                con.close()
+            with _MIGRATED_GUARD:
+                _MIGRATED_DB_PATHS.add(norm)
+        except Exception as e:
+            print(f"[DuckDB Schema Migration] Warning on {db_p}: {e}")
+
+
+def _ensure_schema_migrations(db_path: str | None = None):
+    """Ensures schema migrations have been applied to the active DuckDB file(s)."""
+    if db_path:
+        _migrate_single_db(db_path)
+        return
+    if config.is_family_mode():
+        active = config.get_duckdb_path()
+        if active:
+            _migrate_single_db(active)
+        return
+    for db_p in (config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH):
+        if os.path.exists(db_p):
+            _migrate_single_db(db_p)
 
 
 def _ensure_db_files():
-    """Ensures `data/finoob.duckdb` and `data/finoob_dev.duckdb` exist, restoring from GCS if needed."""
+    """Ensures the active DuckDB file exists and has latest schema migrations applied."""
+    if config.is_family_mode():
+        db_path = config.get_duckdb_path()
+        if not db_path or not os.path.exists(db_path):
+            raise RuntimeError("No active household database loaded. Please sign in with Google first.")
+        _ensure_schema_migrations(db_path)
+        return
+
     os.makedirs(config.DATA_DIR, exist_ok=True)
     if not os.path.exists(config.DUCKDB_PROD_PATH):
         restore_prod_db_from_gcs(also_reset_dev=True)
@@ -395,8 +453,8 @@ def run_query(query: str) -> list[dict]:
     db_path = config.get_duckdb_path()
     norm_sql = _normalize_sql_for_duckdb(query)
 
-    with _DB_LOCK:
-        con = duckdb.connect(db_path, read_only=True)
+    with user_context.get_db_lock(db_path):
+        con = _connect_duckdb(db_path, read_only=True)
         try:
             cur = con.execute(norm_sql)
             cols = [d[0] for d in cur.description] if cur.description else []
@@ -412,8 +470,8 @@ def run_queries_batch(query_map: dict[str, str]) -> dict[str, list[dict]]:
     db_path = config.get_duckdb_path()
     results = {}
 
-    with _DB_LOCK:
-        con = duckdb.connect(db_path, read_only=True)
+    with user_context.get_db_lock(db_path):
+        con = _connect_duckdb(db_path, read_only=True)
         try:
             for key, query in query_map.items():
                 try:
@@ -469,8 +527,8 @@ def update_net_worth_table() -> tuple[bool, str | None]:
     _ensure_db_files()
     db_path = config.get_duckdb_path()
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 _refresh_mortgage_and_net_worth_in_con(con)
             finally:
@@ -502,8 +560,8 @@ def run_update_logic(edited_df: pd.DataFrame, table_id: str):
     df_to_merge["account_id"] = df_to_merge["account_id"].astype(str)
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_updates", df_to_merge)
                 con.execute(
@@ -568,8 +626,8 @@ def link_reimbursement_struct_array(table_id: str, reimb_rows, expense_row) -> b
         e_acc = str(expense_row["account_id"])
         e_composite_id = f"{e_acc}:{e_id}"
 
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.begin()
                 # 1. Update each credit row
@@ -672,8 +730,8 @@ def insert_transactions(table_id: str, df: pd.DataFrame):
     df_to_insert = df.copy()
     df_to_insert["ingestion_timestamp"] = datetime.datetime.now(timezone.utc)
 
-    with _DB_LOCK:
-        con = duckdb.connect(db_path)
+    with user_context.get_db_lock(db_path):
+        con = _connect_duckdb(db_path)
         try:
             cols_info = con.execute("DESCRIBE bank_transactions.transactions").fetchall()
             target_cols = [c[0] for c in cols_info]
@@ -708,8 +766,9 @@ def sync_dev_sandbox_from_prod() -> tuple[bool, str]:
     """Copies `data/finoob.duckdb` -> `data/finoob_dev.duckdb` in ~2 ms and pushes to DEV cloud targets."""
     _ensure_db_files()
     try:
-        with _DB_LOCK:
-            shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
+        with user_context.get_db_lock(config.DUCKDB_PROD_PATH):
+            with user_context.get_db_lock(config.DUCKDB_DEV_PATH):
+                shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
         backup_prod_db_to_gcs(reason="reset_dev_from_prod", background=True, env="dev")
         return True, "Cloned production DuckDB database into `finoob_dev.duckdb` (syncing to DEV cloud in background)."
     except Exception as e:
@@ -727,8 +786,8 @@ def rewind_dev_sandbox_transactions(count: int = 100) -> int:
     _ensure_db_files()
     n = int(count)
 
-    with _DB_LOCK:
-        con = duckdb.connect(config.DUCKDB_DEV_PATH)
+    with user_context.get_db_lock(config.DUCKDB_DEV_PATH):
+        con = _connect_duckdb(config.DUCKDB_DEV_PATH)
         try:
             to_remove = con.execute(
                 f"""
@@ -822,8 +881,8 @@ def save_mortgage_updates(table_id: str, edited_df: pd.DataFrame) -> tuple[bool,
         df_to_load["events"] = [[] for _ in range(len(df_to_load))]
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.execute("DELETE FROM liabilities.dim_mortgage_terms")
                 for _, row in df_to_load.iterrows():
@@ -892,8 +951,8 @@ def save_dim_loans_table(table_id: str, loans_df: pd.DataFrame) -> tuple[bool, s
     )
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_loans", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE assets.dim_loans AS SELECT * FROM _tmp_loans")
@@ -927,8 +986,8 @@ def save_dim_property_assets_table(table_id: str, prop_df: pd.DataFrame) -> tupl
     )
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_props", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE assets.dim_property_assets AS SELECT * FROM _tmp_props")
@@ -991,8 +1050,8 @@ def save_dim_accounts_table(table_id: str, accounts_df: pd.DataFrame) -> tuple[b
     df_to_load["updated_at"] = datetime.datetime.now(timezone.utc)
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_accounts", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE accounts.dim_accounts AS SELECT * FROM _tmp_accounts")
@@ -1032,8 +1091,8 @@ def save_dim_owners_table(table_id: str, owners_df: pd.DataFrame) -> tuple[bool,
     ).reset_index(drop=True)
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_owners", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE accounts.dim_owners AS SELECT * FROM _tmp_owners")
@@ -1057,8 +1116,8 @@ def update_account_open_banking_link(table_id: str, acc_id: str, account_uid: st
     iban_val = str(iban).strip() if iban else None
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.execute(
                     """
@@ -1163,8 +1222,8 @@ def save_dim_categories_table(table_id: str, categories_dict: dict, bucket_map: 
 
     try:
         arrow_tbl = pa.Table.from_pylist(rows_to_load, schema=arrow_schema)
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_cats", arrow_tbl)
                 con.execute("CREATE OR REPLACE TABLE categories.dim_categories AS SELECT * FROM _tmp_cats")
@@ -1200,8 +1259,8 @@ def save_stocks_table(stocks_df: pd.DataFrame) -> tuple[bool, str]:
             df_to_load[num_col] = pd.to_numeric(df_to_load[num_col], errors="coerce").fillna(0.0)
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_stocks", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE assets.stocks AS SELECT * FROM _tmp_stocks")
@@ -1232,8 +1291,8 @@ def save_pension_table(pension_df: pd.DataFrame) -> tuple[bool, str]:
             df_to_load[num_col] = pd.to_numeric(df_to_load[num_col], errors="coerce").fillna(0.0).astype(float)
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_pension", df_to_load)
                 con.execute("CREATE OR REPLACE TABLE assets.raw_pension_gsheet AS SELECT * FROM _tmp_pension")
@@ -1272,8 +1331,8 @@ def import_pension_rows(new_df: pd.DataFrame) -> tuple[bool, str, dict]:
         )
 
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 existing_df = con.execute("SELECT * FROM assets.raw_pension_gsheet").df()
                 existing_keys = set()
@@ -1362,8 +1421,8 @@ def sync_stocks_from_gsheet() -> tuple[bool, str]:
         arrow_tbl = bq.query(
             f"SELECT * FROM `{config.BQ_PROJECT_ID}.assets.stocks` WHERE Date IS NOT NULL"
         ).to_arrow()
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_stocks_gs", arrow_tbl)
                 con.execute("CREATE OR REPLACE TABLE assets.stocks AS SELECT * FROM _tmp_stocks_gs")
@@ -1386,8 +1445,8 @@ def sync_pension_from_gsheet() -> tuple[bool, str]:
         arrow_tbl = bq.query(
             f"SELECT * FROM `{config.BQ_PROJECT_ID}.assets.raw_pension_gsheet` WHERE Effective_Date IS NOT NULL"
         ).to_arrow()
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 con.register("_tmp_pension_gs", arrow_tbl)
                 con.execute("CREATE OR REPLACE TABLE assets.raw_pension_gsheet AS SELECT * FROM _tmp_pension_gs")
@@ -1414,8 +1473,8 @@ def import_stock_bundle(
     db_path = config.get_duckdb_path()
     summary: dict = {}
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 stocks_store.ensure_stocks_schema_in_con(con, upgrade_net_worth_view=True)
                 if vests_df is not None and not vests_df.empty:
@@ -1455,8 +1514,8 @@ def save_stock_sales_table(sales_df: pd.DataFrame) -> tuple[bool, str]:
     _ensure_db_files()
     db_path = config.get_duckdb_path()
     try:
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 cnt = stocks_store.replace_stock_sales_in_con(con, sales_df)
                 stocks_store.rebuild_stocks_materialized_in_con(con)
@@ -1489,8 +1548,8 @@ def refresh_stock_prices_and_vesting(
 
         monthly_df, spot_info = fetch_goog_eur_monthly_history(ticker=config.STOCK_TICKER)
 
-        with _DB_LOCK:
-            con = duckdb.connect(db_path)
+        with user_context.get_db_lock(db_path):
+            con = _connect_duckdb(db_path)
             try:
                 stocks_store.ensure_stocks_schema_in_con(con, upgrade_net_worth_view=True)
                 p_cnt = stocks_store.replace_stock_prices_in_con(con, monthly_df)

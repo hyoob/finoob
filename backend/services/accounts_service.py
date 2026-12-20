@@ -7,7 +7,7 @@ from backend.infrastructure import db_client, enable_banking_client, parsers, qu
 
 
 @st.cache_data(show_spinner=False)
-def _fetch_accounts_with_balances_cached(accounts_table_id, tx_table_id):
+def _fetch_accounts_with_balances_cached(accounts_table_id, tx_table_id, cache_scope=""):
     """Fetches dim_accounts joined with the latest transaction balance from tx_table_id."""
     rows = db_client.run_query(
         queries.get_accounts_with_latest_balances_query(accounts_table_id, tx_table_id)
@@ -16,9 +16,13 @@ def _fetch_accounts_with_balances_cached(accounts_table_id, tx_table_id):
 
 
 def get_accounts_dict(tx_table_id=None):
-    """Returns {account_id: details_dict} from finoob.accounts.dim_accounts + latest BQ balance."""
+    """Returns {account_id: details_dict} from finoob.accounts.dim_accounts + latest balance."""
     target_tx_table = tx_table_id or config.get_table_id()
-    return _fetch_accounts_with_balances_cached(config.ACCOUNTS_TABLE_ID, target_tx_table)
+    return _fetch_accounts_with_balances_cached(
+        config.ACCOUNTS_TABLE_ID,
+        target_tx_table,
+        cache_scope=config.get_cache_scope(),
+    )
 
 
 def load_account_map():
@@ -39,9 +43,7 @@ def get_accounts_dataframe(show_archived=False):
 
 
 @st.cache_data(show_spinner=False)
-def get_dim_accounts_df(accounts_table_id=None):
-    """Fetches the raw dim_accounts table for the Manage Accounts data editor."""
-    target_table = accounts_table_id or config.ACCOUNTS_TABLE_ID
+def _get_dim_accounts_df_cached(target_table, cache_scope=""):
     rows = db_client.run_query(queries.get_dim_accounts_query(target_table))
     if not rows:
         return pd.DataFrame(columns=[
@@ -58,14 +60,24 @@ def get_dim_accounts_df(accounts_table_id=None):
     return pd.DataFrame(rows)
 
 
+def get_dim_accounts_df(accounts_table_id=None):
+    """Fetches the raw dim_accounts table for the Manage Accounts data editor."""
+    target_table = accounts_table_id or config.ACCOUNTS_TABLE_ID
+    return _get_dim_accounts_df_cached(target_table, cache_scope=config.get_cache_scope())
+
+
 @st.cache_data(show_spinner=False)
-def get_dim_owners_df(owners_table_id=None):
-    """Fetches the `accounts.dim_owners` table for the Manage Account Owners editor."""
-    target_table = owners_table_id or config.OWNERS_TABLE_ID
+def _get_dim_owners_df_cached(target_table, cache_scope=""):
     rows = db_client.run_query(queries.get_dim_owners_query(target_table))
     if not rows:
         return pd.DataFrame(columns=["owner_name", "sort_order", "updated_at"])
     return pd.DataFrame(rows)
+
+
+def get_dim_owners_df(owners_table_id=None):
+    """Fetches the `accounts.dim_owners` table for the Manage Account Owners editor."""
+    target_table = owners_table_id or config.OWNERS_TABLE_ID
+    return _get_dim_owners_df_cached(target_table, cache_scope=config.get_cache_scope())
 
 
 def get_owner_options(owners_table_id=None):

@@ -19,7 +19,8 @@ if "_dashboard_modules_reloaded_v8" not in st.session_state:
 ui.init_page("Dashboard")
 
 # Forward Enable Banking OAuth callback (?code=...) on root '/' directly to Import & Sync
-if st.query_params.get("code"):
+# (ignore Google OAuth callbacks whose state starts with 'gauth:')
+if st.query_params.get("code") and not str(st.query_params.get("state") or "").startswith("gauth:"):
     st.session_state["eb_pending_oauth_code"] = str(st.query_params.get("code")).strip()
     st.query_params.clear()
     st.switch_page("pages/import_sync.py")
@@ -36,6 +37,7 @@ def _load_full_dashboard_bundle(
     accounts_table_id,
     stocks_table_id,
     mortgage_schedule_view_id,
+    cache_scope="",
 ):
     return dashboard_service.load_dashboard_analytics_bundle(
         monthly_view_id=monthly_view_id,
@@ -371,6 +373,7 @@ if "dashboard_analytics_bundle" not in st.session_state:
                 config.ACCOUNTS_TABLE_ID,
                 config.STOCKS_TABLE_ID,
                 config.MORTGAGE_SCHEDULE_VIEW_ID,
+                cache_scope=config.get_cache_scope(),
             )
     except Exception as e:
         st.error(f"Error fetching financial dashboard data: {e}")
