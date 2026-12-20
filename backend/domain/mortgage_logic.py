@@ -226,3 +226,278 @@ def calculate_official_mortgage_kpis(terms_df, schedule_df):
         "remaining_years": remaining_years,
         "total_projected_interest": total_projected_interest,
     }
+
+
+def build_official_mortgage_analytics(
+    terms_df: pd.DataFrame,
+    schedule_df: pd.DataFrame,
+    property_valuation: float = 0.0,
+    cgt_rate_pct: float = 33.0,
+) -> dict:
+    """
+    Computes rich mortgage analytics for Tab 1 (Official Mortgage):
+      - Headline KPIs + current payment Principal/Interest split + daily interest burn
+      - Comparison vs. Original Contract Baseline (years & interest already saved by overpayments)
+      - Equity & ltv tier milestones (60% LTV, 50% LTV, Principal > Interest crossover, Mortgage-Free)
+      - Combined Official vs. Original Baseline monthly curve (`comparison_df`)
+      - Annual Amortization Scorecard (`annual_df`)
+      - Forward-looking defaults for Tab 2 What-If Simulator (`forward_defaults`, `future_events_df`)
+    """
+    kpis = calculate_official_mortgage_kpis(terms_df, schedule_df)
+    prop_val = float(property_valuation or 0.0)
+    cur_bal = float(kpis["current_balance"])
+    cur_rate = float(kpis["current_rate"])
+    cur_pay = float(kpis["current_payment"])
+
+    ltv_pct = round((cur_bal / prop_val) * 100.0, 1) if prop_val > 0 else None
+    net_equity = round(prop_val - cur_bal, 2) if prop_val > 0 else None
+    daily_interest_eur = round(cur_bal * (cur_rate / 100.0) / 365.0, 2) if cur_bal > 0 else 0.0
+    pre_cgt_equiv_pct = round(cur_rate / (1.0 - cgt_rate_pct / 100.0), 2) if cur_rate > 0 and cgt_rate_pct < 100 else cur_rate
+
+    empty_out = {
+        "kpis": {
+            **kpis,
+            "property_valuation": prop_val,
+            "ltv_pct": ltv_pct,
+            "net_equity": net_equity,
+            "daily_interest_eur": daily_interest_eur,
+            "current_principal_mo": 0.0,
+            "current_interest_mo": 0.0,
+            "current_principal_share_pct": 0.0,
+            "remaining_interest": 0.0,
+            "baseline_total_interest": 0.0,
+            "interest_already_saved": 0.0,
+            "years_already_saved": 0.0,
+            "baseline_payoff_date": "—",
+            "crossover_month": "—",
+            "pre_cgt_equiv_pct": pre_cgt_equiv_pct,
+        },
+        "comparison_df": pd.DataFrame(),
+        "annual_df": pd.DataFrame(),
+        "milestones_df": pd.DataFrame(),
+        "forward_defaults": {
+            "balance": cur_bal,
+            "rate": cur_rate,
+            "payment": cur_pay,
+            "start_date": pd.Timestamp.today().date(),
+        },
+        "future_events_df": pd.DataFrame(columns=["date", "event_type", "value"]),
+    }
+
+    if schedule_df is None or schedule_df.empty:
+        return empty_out
+
+    sched = schedule_df.copy()
+    sched["_dt"] = pd.to_datetime(sched["month"], errors="coerce")
+    sched = sched.dropna(subset=["_dt"]).sort_values("_dt").reset_index(drop=True)
+    if sched.empty:
+        return empty_out
+
+    sched["balance_abs"] = pd.to_numeric(sched["balance"], errors="coerce").abs().fillna(0.0)
+    sched["monthly_total_paid"] = pd.to_numeric(sched["monthly_total_paid"], errors="coerce").fillna(0.0)
+    sched["monthly_principal"] = pd.to_numeric(sched["monthly_principal"], errors="coerce").fillna(0.0)
+    sched["monthly_interest"] = pd.to_numeric(sched["monthly_interest"], errors="coerce").fillna(0.0)
+    sched["cumulative_principal"] = pd.to_numeric(sched["cumulative_principal"], errors="coerce").fillna(0.0)
+    sched["cumulative_interest"] = pd.to_numeric(sched["cumulative_interest"], errors="coerce").fillna(0.0)
+    sched["month_str"] = sched["_dt"].dt.strftime("%Y-%m")
+    sched["year"] = sched["_dt"].dt.strftime("%Y")
+
+    today_dt = pd.Timestamp.today().normalize()
+    actual_rows = sched[sched["status"] == "Actual"] if "status" in sched.columns else sched[sched["_dt"] <= today_dt]
+    latest_row = actual_rows.iloc[-1] if not actual_rows.empty else sched.iloc[0]
+    latest_dt = latest_row["_dt"]
+
+    cur_prin_mo = round(float(latest_row["monthly_principal"]), 2)
+    cur_int_mo = round(float(latest_row["monthly_interest"]), 2)
+    cur_tot_mo = cur_prin_mo + cur_int_mo
+    cur_prin_share = round((cur_prin_mo / cur_tot_mo) * 100.0, 1) if cur_tot_mo > 0 else 0.0
+    remaining_interest = round(max(0.0, float(kpis["total_projected_interest"]) - float(kpis["interest_paid"])), 2)
+
+    # 1. Original Contract Baseline (start_balance, initial_rate, initial_payment, no events/extra)
+    start_dt = sched["_dt"].iloc[0]
+    if terms_df is not None and not terms_df.empty and pd.notna(terms_df.iloc[0].get("start_date")):
+        start_dt = pd.to_datetime(terms_df.iloc[0]["start_date"])
+
+    baseline_df = calculate_amortization_schedule(
+        principal=kpis["start_balance"],
+        annual_rate_pct=kpis["initial_rate"],
+        monthly_payment=kpis["initial_payment"],
+        start_date=start_dt,
+        events=None,
+        monthly_extra_payment=0,
+    )
+
+    baseline_total_interest = 0.0
+    baseline_payoff_str = "—"
+    interest_already_saved = 0.0
+    years_already_saved = 0.0
+
+    if not baseline_df.empty:
+        baseline_df["_dt"] = pd.to_datetime(baseline_df["month"])
+        baseline_df["month_str"] = baseline_df["_dt"].dt.strftime("%Y-%m")
+        baseline_total_interest = round(float(baseline_df["monthly_interest"].sum()), 2)
+        baseline_payoff_dt = baseline_df["_dt"].iloc[-1]
+        baseline_payoff_str = baseline_payoff_dt.strftime("%Y-%m")
+        interest_already_saved = round(max(0.0, baseline_total_interest - float(kpis["total_projected_interest"])), 2)
+        official_payoff_dt = sched["_dt"].iloc[-1]
+        months_shaved = (baseline_payoff_dt.year - official_payoff_dt.year) * 12 + (
+            baseline_payoff_dt.month - official_payoff_dt.month
+        )
+        years_already_saved = round(max(0.0, months_shaved / 12.0), 1)
+
+    # Build unified Official vs. Original Baseline comparison series (annual / semi-annual or monthly)
+    off_m = sched[["month_str", "balance_abs", "status"]].rename(columns={"balance_abs": "official_balance"})
+    if not baseline_df.empty:
+        base_m = baseline_df[["month_str", "balance"]].rename(columns={"balance": "baseline_balance"})
+        comp_df = pd.merge(base_m, off_m, on="month_str", how="outer").sort_values("month_str").reset_index(drop=True)
+        comp_df["official_balance"] = comp_df["official_balance"].fillna(0.0).round(0)
+        comp_df["baseline_balance"] = comp_df["baseline_balance"].ffill().fillna(0.0).round(0)
+        comp_df["status"] = comp_df["status"].fillna("Paid Off")
+    else:
+        comp_df = off_m.copy()
+        comp_df["official_balance"] = comp_df["official_balance"].round(0)
+        comp_df["baseline_balance"] = comp_df["official_balance"]
+
+    # 2. Principal > Interest Crossover Month (ignoring one-off lump sum spikes > 1.5 * current_payment)
+    normal_rows = sched[sched["monthly_total_paid"] <= max(cur_pay * 1.5, 1.0)]
+    cross_rows = normal_rows[normal_rows["monthly_principal"] > normal_rows["monthly_interest"]]
+    crossover_month = cross_rows.iloc[0]["month_str"] if not cross_rows.empty else "—"
+    crossover_bal = round(float(cross_rows.iloc[0]["balance_abs"]), 0) if not cross_rows.empty else 0.0
+
+    # 3. Equity & ltv Milestone Tracker
+    milestones = []
+    if prop_val > 0:
+        for tier_pct, desc in [
+            (70, "70% LTV Tier"),
+            (60, "60% LTV (Lowest Irish Fixed-Rate Tier)"),
+            (50, "50% LTV (Half Paid Off)"),
+            (25, "25% LTV Milestone"),
+        ]:
+            target_bal = round(prop_val * (tier_pct / 100.0), 0)
+            if cur_bal <= target_bal:
+                hit_rows = sched[sched["balance_abs"] <= target_bal]
+                hit_m = hit_rows.iloc[0]["month_str"] if not hit_rows.empty else kpis["as_of_month"]
+                milestones.append(
+                    {
+                        "milestone": desc,
+                        "target_balance": target_bal,
+                        "remaining_to_reach": 0.0,
+                        "projected_date": hit_m,
+                        "status": "✅ Reached",
+                    }
+                )
+            else:
+                hit_rows = sched[sched["balance_abs"] <= target_bal]
+                hit_m = hit_rows.iloc[0]["month_str"] if not hit_rows.empty else kpis["payoff_date"]
+                milestones.append(
+                    {
+                        "milestone": desc,
+                        "target_balance": target_bal,
+                        "remaining_to_reach": round(cur_bal - target_bal, 0),
+                        "projected_date": hit_m,
+                        "status": "🔜 Upcoming",
+                    }
+                )
+
+    if crossover_month != "—":
+        is_crossed = crossover_month <= kpis["as_of_month"]
+        milestones.append(
+            {
+                "milestone": "Principal > Interest Crossover (>50% Equity/mo)",
+                "target_balance": crossover_bal,
+                "remaining_to_reach": 0.0 if is_crossed else round(max(0.0, cur_bal - crossover_bal), 0),
+                "projected_date": crossover_month,
+                "status": "✅ Reached" if is_crossed else "🔜 Upcoming",
+            }
+        )
+
+    milestones.append(
+        {
+            "milestone": "🎉 Mortgage-Free (0% LTV)",
+            "target_balance": 0.0,
+            "remaining_to_reach": round(cur_bal, 0),
+            "projected_date": kpis["payoff_date"],
+            "status": "✅ Reached" if cur_bal <= 0.01 else "🏁 Final Goal",
+        }
+    )
+    milestones_df = pd.DataFrame(milestones)
+
+    # 4. Annual Amortization Scorecard (2025 -> Payoff Year)
+    ann_rows = []
+    for yr, grp in sched.groupby("year", sort=True):
+        tot_p = float(grp["monthly_total_paid"].sum())
+        prin_p = float(grp["monthly_principal"].sum())
+        int_p = float(grp["monthly_interest"].sum())
+        eoy_bal = float(grp.iloc[-1]["balance_abs"])
+        eoy_ltv = round((eoy_bal / prop_val) * 100.0, 1) if prop_val > 0 else None
+        prin_share = round((prin_p / tot_p) * 100.0, 1) if tot_p > 0 else 0.0
+        statuses = set(grp["status"].unique().tolist()) if "status" in grp.columns else {"Projected"}
+        if statuses == {"Actual"}:
+            yr_status = "Actual"
+        elif "Actual" in statuses:
+            yr_status = "In Progress"
+        else:
+            yr_status = "Projected"
+        ann_rows.append(
+            {
+                "year": str(yr),
+                "status": yr_status,
+                "total_paid": round(tot_p, 0),
+                "principal_paid": round(prin_p, 0),
+                "interest_paid": round(int_p, 0),
+                "principal_share_pct": prin_share,
+                "eoy_balance": round(eoy_bal, 0),
+                "eoy_ltv_pct": eoy_ltv,
+            }
+        )
+    annual_df = pd.DataFrame(ann_rows)
+
+    # 5. Forward-looking defaults for Tab 2 What-If Simulator (starting from next month after latest actual)
+    next_sim_dt = (latest_dt + pd.DateOffset(months=1)).replace(day=min(25, 28)).date()
+    future_events = []
+    if terms_df is not None and not terms_df.empty and "events" in terms_df.columns:
+        raw_evs = terms_df.iloc[0].get("events")
+        if raw_evs is not None and len(raw_evs) > 0:
+            for ev in list(raw_evs):
+                ev_dt = pd.to_datetime(ev.get("date"), errors="coerce")
+                if pd.notna(ev_dt) and ev_dt > latest_dt:
+                    future_events.append(
+                        {
+                            "date": ev_dt.date(),
+                            "event_type": ev.get("event_type"),
+                            "value": float(ev.get("value") or 0.0),
+                        }
+                    )
+    future_events_df = (
+        pd.DataFrame(future_events) if future_events else pd.DataFrame(columns=["date", "event_type", "value"])
+    )
+
+    return {
+        "kpis": {
+            **kpis,
+            "property_valuation": prop_val,
+            "ltv_pct": ltv_pct,
+            "net_equity": net_equity,
+            "daily_interest_eur": daily_interest_eur,
+            "current_principal_mo": cur_prin_mo,
+            "current_interest_mo": cur_int_mo,
+            "current_principal_share_pct": cur_prin_share,
+            "remaining_interest": remaining_interest,
+            "baseline_total_interest": baseline_total_interest,
+            "interest_already_saved": interest_already_saved,
+            "years_already_saved": years_already_saved,
+            "baseline_payoff_date": baseline_payoff_str,
+            "crossover_month": crossover_month,
+            "pre_cgt_equiv_pct": pre_cgt_equiv_pct,
+        },
+        "comparison_df": comp_df,
+        "annual_df": annual_df,
+        "milestones_df": milestones_df,
+        "forward_defaults": {
+            "balance": cur_bal,
+            "rate": cur_rate,
+            "payment": cur_pay,
+            "start_date": next_sim_dt,
+        },
+        "future_events_df": future_events_df,
+    }

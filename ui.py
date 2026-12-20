@@ -2878,3 +2878,324 @@ def render_pension_projection_chart(proj_df: pd.DataFrame):
     }
     st.vega_lite_chart(spec=spec, use_container_width=True)
 
+
+
+# ==============================================================================
+# MORTGAGE & LIABILITIES ENHANCED RENDERING HELPERS
+# ==============================================================================
+def render_official_mortgage_metrics(kpis: dict):
+    """Renders 4 crisp headline KPI cards for the Official Mortgage tab."""
+    if not kpis:
+        return
+
+    cur_bal = float(kpis.get("current_balance", 0.0) or 0.0)
+    start_bal = float(kpis.get("start_balance", 0.0) or 0.0)
+    repaid_pct = float(kpis.get("repaid_pct", 0.0) or 0.0)
+    ltv = kpis.get("ltv_pct")
+    net_eq = kpis.get("net_equity")
+    cur_pay = float(kpis.get("current_payment", 0.0) or 0.0)
+    cur_rate = float(kpis.get("current_rate", 0.0) or 0.0)
+    prin_share = float(kpis.get("current_principal_share_pct", 0.0) or 0.0)
+    daily_int = float(kpis.get("daily_interest_eur", 0.0) or 0.0)
+    prin_mo = float(kpis.get("current_principal_mo", 0.0) or 0.0)
+    int_mo = float(kpis.get("current_interest_mo", 0.0) or 0.0)
+    saved_int = float(kpis.get("interest_already_saved", 0.0) or 0.0)
+    saved_yrs = float(kpis.get("years_already_saved", 0.0) or 0.0)
+    base_payoff = str(kpis.get("baseline_payoff_date", "—"))
+    payoff = str(kpis.get("payoff_date", "—"))
+    rem_yrs = float(kpis.get("remaining_years", 0.0) or 0.0)
+    rem_int = float(kpis.get("remaining_interest", 0.0) or 0.0)
+    tot_int = float(kpis.get("total_projected_interest", 0.0) or 0.0)
+    pre_cgt_eq = float(kpis.get("pre_cgt_equiv_pct", cur_rate) or cur_rate)
+    crossover = str(kpis.get("crossover_month", "—"))
+
+    m1, m2, m3, m4 = st.columns(4)
+
+    bal_delta = (
+        f"{ltv:.1f}% LTV · €{net_eq/1000.0:.0f}k equity"
+        if (ltv is not None and net_eq is not None)
+        else f"-{repaid_pct:.1f}% vs €{start_bal:,.0f}"
+    )
+    m1.metric(
+        "Current Balance",
+        f"€{cur_bal:,.0f}",
+        delta=bal_delta,
+        delta_color="off",
+        help=(
+            f"As of {kpis.get('as_of_month', '—')} · Repaid €{kpis.get('principal_paid', 0):,.0f} ({repaid_pct:.1f}%) "
+            f"of €{start_bal:,.0f} initial principal. Interest paid to date: €{kpis.get('interest_paid', 0):,.0f}."
+        ),
+    )
+
+    m2.metric(
+        "Monthly Payment",
+        f"€{cur_pay:,.0f}/mo",
+        delta=f"{prin_share:.0f}% principal · €{daily_int:.0f}/day int",
+        delta_color="off",
+        help=(
+            f"Rate: {cur_rate:.2f}% (≈ {pre_cgt_eq:.2f}% pre-33%-CGT investment equivalent). "
+            f"Latest split: €{prin_mo:,.0f} principal / €{int_mo:,.0f} interest. "
+            f"Principal > Interest crossover: {crossover}."
+        ),
+    )
+
+    m3.metric(
+        "Interest Already Saved",
+        f"€{saved_int:,.0f}",
+        delta=f"-{saved_yrs:.1f} yrs vs {base_payoff}" if saved_yrs > 0 else "On original schedule",
+        delta_color="normal" if saved_int > 0 else "off",
+        help=(
+            f"Savings already locked in by your higher monthly payment (€{cur_pay:,.2f} vs €{kpis.get('initial_payment', 0):,.2f}) "
+            f"and lump sums compared to the original baseline contract."
+        ),
+    )
+
+    m4.metric(
+        "Projected Payoff",
+        payoff,
+        delta=f"{rem_yrs:.1f} yrs · €{rem_int/1000.0:.0f}k int left",
+        delta_color="off",
+        help=f"Remaining interest: €{rem_int:,.0f} | Total lifetime interest: €{tot_int:,.0f}.",
+    )
+
+
+def render_mortgage_balance_comparison_chart(
+    comparison_df: pd.DataFrame,
+    label_primary: str = "Official Trajectory",
+    label_baseline: str = "Original Contract",
+    primary_color: str = "#3b82f6",
+):
+    """Renders a Vega-Lite area+line comparison of two mortgage balance trajectories."""
+    if comparison_df is None or comparison_df.empty:
+        st.info("No mortgage schedule data available.")
+        return
+
+    work = comparison_df.copy().sort_values("month_str").reset_index(drop=True)
+    if len(work) > 100:
+        keep_idx = sorted(set(list(range(0, len(work), 3)) + [len(work) - 1]))
+        work = work.iloc[keep_idx].reset_index(drop=True)
+
+    rows = []
+    for _, r in work.iterrows():
+        m_str = str(r["month_str"])
+        dt_str = f"{m_str}-01"
+        p_val = round(float(r.get("official_balance", 0.0) or 0.0))
+        b_val = round(float(r.get("baseline_balance", 0.0) or 0.0))
+        shared = {
+            "date": dt_str,
+            "month": m_str,
+            "primary_bal": p_val,
+            "baseline_bal": b_val,
+            "diff_bal": round(b_val - p_val),
+        }
+        rows.append({**shared, "series": label_primary, "balance": p_val})
+        rows.append({**shared, "series": label_baseline, "balance": b_val})
+
+    tooltips = [
+        {"field": "month", "type": "nominal", "title": "Month"},
+        {"field": "primary_bal", "type": "quantitative", "title": f"{label_primary} (€)", "format": ",.0f"},
+        {"field": "baseline_bal", "type": "quantitative", "title": f"{label_baseline} (€)", "format": ",.0f"},
+        {"field": "diff_bal", "type": "quantitative", "title": "Balance Ahead (€)", "format": "+,.0f"},
+    ]
+
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "layer": [
+            {
+                "data": {"values": [r for r in rows if r["series"] == label_primary]},
+                "mark": {
+                    "type": "area",
+                    "color": {
+                        "gradient": "linear",
+                        "stops": [
+                            {"offset": 0, "color": "rgba(59, 130, 246, 0.22)"},
+                            {"offset": 1, "color": "rgba(59, 130, 246, 0.02)"},
+                        ],
+                        "x1": 1,
+                        "y1": 0,
+                        "x2": 1,
+                        "y2": 1,
+                    },
+                },
+                "encoding": {
+                    "x": {"field": "date", "type": "temporal", "title": None},
+                    "y": {
+                        "field": "balance",
+                        "type": "quantitative",
+                        "title": None,
+                        "axis": {"format": ",.0f", "minExtent": 55},
+                    },
+                    "tooltip": tooltips,
+                },
+            },
+            {
+                "data": {"values": rows},
+                "mark": {"type": "line", "strokeWidth": 2.5},
+                "encoding": {
+                    "x": {"field": "date", "type": "temporal", "title": None},
+                    "y": {"field": "balance", "type": "quantitative"},
+                    "color": {
+                        "field": "series",
+                        "type": "nominal",
+                        "scale": {
+                            "domain": [label_primary, label_baseline],
+                            "range": [primary_color, "#94a3b8"],
+                        },
+                        "legend": {"orient": "top", "direction": "horizontal", "title": None},
+                    },
+                    "strokeDash": {
+                        "field": "series",
+                        "type": "nominal",
+                        "scale": {
+                            "domain": [label_primary, label_baseline],
+                            "range": [[1, 0], [5, 4]],
+                        },
+                        "legend": None,
+                    },
+                    "tooltip": tooltips,
+                },
+            },
+        ],
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+
+
+def render_mortgage_annual_split_chart(annual_df: pd.DataFrame):
+    """Renders a stacked bar chart of Annual Principal Paid vs. Annual Interest Paid."""
+    if annual_df is None or annual_df.empty:
+        st.info("No annual mortgage schedule available.")
+        return
+
+    rows = []
+    for _, r in annual_df.iterrows():
+        yr = str(r["year"])
+        prin = round(float(r.get("principal_paid", 0.0) or 0.0))
+        intr = round(float(r.get("interest_paid", 0.0) or 0.0))
+        tot = round(float(r.get("total_paid", 0.0) or 0.0))
+        pshare = float(r.get("principal_share_pct", 0.0) or 0.0)
+        shared = {
+            "year": yr,
+            "year_num": int(yr) if yr.isdigit() else 0,
+            "total_paid": tot,
+            "principal_paid": prin,
+            "interest_paid": intr,
+            "principal_share_pct": pshare,
+        }
+        rows.append({**shared, "component": "Principal (Equity)", "stack_order": 1, "amount": prin})
+        rows.append({**shared, "component": "Interest Cost", "stack_order": 2, "amount": intr})
+
+    spec = {
+        "height": 340,
+        "view": {"stroke": "transparent"},
+        "data": {"values": rows},
+        "mark": {"type": "bar", "cornerRadiusEnd": 2},
+        "encoding": {
+            "x": {
+                "field": "year",
+                "type": "nominal",
+                "sort": {"field": "year_num", "op": "min", "order": "ascending"},
+                "title": None,
+                "axis": {"labelAngle": -45, "labelOverlap": "greedy"},
+            },
+            "y": {
+                "field": "amount",
+                "type": "quantitative",
+                "stack": "zero",
+                "title": None,
+                "axis": {"format": ",.0f", "minExtent": 50},
+            },
+            "color": {
+                "field": "component",
+                "type": "nominal",
+                "scale": {
+                    "domain": ["Principal (Equity)", "Interest Cost"],
+                    "range": ["#10b981", "#f43f5e"],
+                },
+                "legend": {"orient": "top", "direction": "horizontal", "title": None},
+            },
+            "order": {"field": "stack_order", "type": "quantitative", "sort": "ascending"},
+            "tooltip": [
+                {"field": "year", "type": "nominal", "title": "Year"},
+                {"field": "total_paid", "type": "quantitative", "title": "Total Paid (€)", "format": ",.0f"},
+                {"field": "principal_paid", "type": "quantitative", "title": "Principal (€)", "format": ",.0f"},
+                {"field": "interest_paid", "type": "quantitative", "title": "Interest (€)", "format": ",.0f"},
+                {"field": "principal_share_pct", "type": "quantitative", "title": "Principal Share (%)", "format": ".1f"},
+            ],
+        },
+    }
+    st.vega_lite_chart(spec=spec, use_container_width=True)
+
+
+def render_mortgage_milestones_and_schedules(
+    milestones_df: pd.DataFrame,
+    annual_df: pd.DataFrame,
+    schedule_df: pd.DataFrame,
+):
+    """Renders Equity & LTV Milestones, Annual Amortization Scorecard, and Monthly Schedule tabs."""
+    t_mile, t_ann, t_mo = st.tabs([
+        "🎯 Equity & LTV Milestones",
+        "📆 Annual Amortization Scorecard",
+        "📋 Monthly Schedule Data",
+    ])
+
+    with t_mile:
+        if milestones_df is None or milestones_df.empty:
+            st.info("No milestone data available.")
+        else:
+            st.dataframe(
+                milestones_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "milestone": st.column_config.TextColumn("Milestone", width="large"),
+                    "target_balance": st.column_config.NumberColumn("Target Balance (€)", format="euro", step=1, width="small"),
+                    "remaining_to_reach": st.column_config.NumberColumn("Remaining (€)", format="euro", step=1, width="small"),
+                    "projected_date": st.column_config.TextColumn("Projected Month", width="small"),
+                    "status": st.column_config.TextColumn("Status", width="small"),
+                },
+            )
+
+    with t_ann:
+        if annual_df is None or annual_df.empty:
+            st.info("No annual schedule available.")
+        else:
+            st.dataframe(
+                annual_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "year": st.column_config.TextColumn("Year", width="small"),
+                    "status": st.column_config.TextColumn("Status", width="small"),
+                    "total_paid": st.column_config.NumberColumn("Total Paid (€)", format="euro", step=1, width="small"),
+                    "principal_paid": st.column_config.NumberColumn("Principal (€)", format="euro", step=1, width="small"),
+                    "interest_paid": st.column_config.NumberColumn("Interest (€)", format="euro", step=1, width="small"),
+                    "principal_share_pct": st.column_config.ProgressColumn(
+                        "Principal %", format="%.1f%%", min_value=0.0, max_value=100.0, width="small"
+                    ),
+                    "eoy_balance": st.column_config.NumberColumn("EOY Balance (€)", format="euro", step=1, width="small"),
+                    "eoy_ltv_pct": st.column_config.NumberColumn("EOY LTV %", format="%.1f%%", width="small"),
+                },
+            )
+
+    with t_mo:
+        if schedule_df is None or schedule_df.empty:
+            st.info("No monthly schedule available.")
+        else:
+            df = schedule_df.copy()
+            df["month"] = pd.to_datetime(df["month"])
+            currency_cols = [
+                "balance",
+                "monthly_total_paid",
+                "monthly_principal",
+                "monthly_interest",
+                "cumulative_principal",
+                "cumulative_interest",
+            ]
+            format_dict = {col: "€{:,.2f}" for col in currency_cols if col in df.columns}
+            st.dataframe(
+                df.style.format(format_dict),
+                use_container_width=True,
+                hide_index=True,
+                column_config={"month": st.column_config.DateColumn("Month", format="YYYY-MM")},
+            )
