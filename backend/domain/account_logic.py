@@ -233,10 +233,10 @@ def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_acc
             return False, f"Duplicate `account_name` found: `{name}`."
         seen_names.add(name.lower())
 
-        if not bank or bank not in allowed_banks:
+        if not bank:
             return (
                 False,
-                f"Row {idx + 1} (`{aid}`): Invalid bank `{bank}`. Must be one of the configured parser banks: {', '.join(sorted(allowed_banks))}.",
+                f"Row {idx + 1} (`{aid}`): `bank` name is required.",
             )
         if atype not in VALID_ACCOUNT_TYPES:
             return (

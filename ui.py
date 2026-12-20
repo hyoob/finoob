@@ -1442,12 +1442,11 @@ def get_accounts_editor_config(owner_options=None):
             required=True,
             width="medium",
         ),
-        "bank": st.column_config.SelectboxColumn(
-            "Bank / Parser",
-            help="Must match an existing parser in PARSER_REGISTRY ('bank_a', 'bank_c', 'bank_b', 'bank_d').",
-            options=["bank_a", "bank_c", "bank_b", "bank_d"],
+        "bank": st.column_config.TextColumn(
+            "Bank",
+            help="Bank name (auto-filled for Open Banking, or CSV preset such as 'bank_a', 'bank_c', 'bank_b').",
             required=True,
-            width="small",
+            width="medium",
         ),
         "account_type": st.column_config.SelectboxColumn(
             "Wealth Category",
@@ -2990,9 +2989,9 @@ def render_official_mortgage_metrics(kpis: dict):
         delta=f"{prin_share:.0f}% principal · €{daily_int:.0f}/day int",
         delta_color="off",
         help=(
-            f"Rate: {cur_rate:.2f}% (≈ {pre_cgt_eq:.2f}% pre-33%-CGT investment equivalent). "
-            f"Latest split: €{prin_mo:,.0f} principal / €{int_mo:,.0f} interest. "
-            f"Principal > Interest crossover: {crossover}."
+            (f"Rate: {cur_rate:.2f}%. " if config.is_family_mode() else f"Rate: {cur_rate:.2f}% (≈ {pre_cgt_eq:.2f}% pre-33%-CGT investment equivalent). ")
+            + f"Latest split: €{prin_mo:,.0f} principal / €{int_mo:,.0f} interest. "
+            + f"Principal > Interest crossover: {crossover}."
         ),
     )
 

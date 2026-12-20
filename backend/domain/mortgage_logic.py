@@ -541,7 +541,7 @@ def build_official_mortgage_analytics(
     if prop_val > 0:
         for tier_pct, desc in [
             (70, "70% LTV Tier"),
-            (60, "60% LTV (Lowest Irish Fixed-Rate Tier)"),
+            (60, "60% LTV Milestone"),
             (50, "50% LTV (Half Paid Off)"),
             (25, "25% LTV Milestone"),
         ]:

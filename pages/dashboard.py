@@ -232,14 +232,42 @@ def _render_projection_simulator_fragment(
     stocks_df,
     mortgage_schedule_df,
     pulse_metrics,
+    enabled_modules: dict | None = None,
 ):
     """Isolated fragment so adjusting projection sliders/inputs updates the chart in-place without jumping tabs."""
+    mods = enabled_modules or {
+        "stocks": True,
+        "pension": True,
+        "property": True,
+        "mortgage": True,
+        "loans": True,
+    }
+    show_stocks = bool(mods.get("stocks", True))
+    show_pension = bool(mods.get("pension", True))
+    show_property = bool(mods.get("property", True))
+    show_mortgage = bool(mods.get("mortgage", True))
+    show_loans = bool(mods.get("loans", True))
+    show_market_ret = show_stocks or show_pension
+
     default_monthly_savings = round(
         max(0.0, float(pulse_metrics.get("t12m_avg_income", 0.0) - pulse_metrics.get("t12m_avg_core_spend", 0.0))),
         -1,
     )
-    sim_c1, sim_c2, sim_c3, sim_c4, sim_c5 = st.columns(5)
-    with sim_c1:
+    fallback_sav = 0.0 if not config.is_family_mode() else 300.0
+
+    # Build dynamic control columns showing only enabled asset-class assumptions
+    active_controls = ["horizon", "cash_sav"]
+    if show_market_ret:
+        active_controls.append("eq_ret")
+    if show_pension:
+        active_controls.append("pen_contrib")
+    if show_property:
+        active_controls.append("prop_growth")
+
+    sim_cols = st.columns(len(active_controls))
+    col_map = dict(zip(active_controls, sim_cols))
+
+    with col_map["horizon"]:
         horizon_yrs = st.slider(
             "Horizon (Years)",
             min_value=2,
@@ -248,49 +276,61 @@ def _render_projection_simulator_fragment(
             step=1,
             key="dash_sim_horizon_yrs",
         )
-    with sim_c2:
+    with col_map["cash_sav"]:
         sim_cash_sav = st.number_input(
             "Monthly Cash Savings (€/mo)",
             min_value=-2000.0,
             max_value=15000.0,
-            value=float(default_monthly_savings if default_monthly_savings > 0 else 0.0),
+            value=float(default_monthly_savings if default_monthly_savings > 0 else fallback_sav),
             step=100.0,
             help="Pre-filled with your trailing 12M average core monthly surplus.",
             key="dash_sim_cash_sav",
         )
-    with sim_c3:
-        sim_eq_ret = st.number_input(
-            "Stock & Pension Return (%/yr)",
-            min_value=0.0,
-            max_value=20.0,
-            value=7.0,
-            step=0.5,
-            key="dash_sim_eq_ret",
-        )
-    with sim_c4:
-        sim_pen_contrib = st.number_input(
-            "Monthly Pension Contrib (€/mo)",
-            min_value=0.0,
-            max_value=5000.0,
-            value=0.0,
-            step=50.0,
-            key="dash_sim_pen_contrib",
-        )
-    with sim_c5:
-        sim_prop_growth = st.number_input(
-            "Property Growth (%/yr)",
-            min_value=-5.0,
-            max_value=10.0,
-            value=2.0,
-            step=0.5,
-            key="dash_sim_prop_growth",
-        )
+
+    if show_market_ret:
+        with col_map["eq_ret"]:
+            sim_eq_ret = st.number_input(
+                "Investment Return (%/yr)" if not show_pension else "Stock & Pension Return (%/yr)",
+                min_value=0.0,
+                max_value=20.0,
+                value=7.0,
+                step=0.5,
+                key="dash_sim_eq_ret",
+            )
+    else:
+        sim_eq_ret = 0.0
+
+    if show_pension:
+        with col_map["pen_contrib"]:
+            sim_pen_contrib = st.number_input(
+                "Monthly Pension Contrib (€/mo)",
+                min_value=0.0,
+                max_value=5000.0,
+                value=0.0 if not config.is_family_mode() else 0.0,
+                step=50.0,
+                key="dash_sim_pen_contrib",
+            )
+    else:
+        sim_pen_contrib = 0.0
+
+    if show_property:
+        with col_map["prop_growth"]:
+            sim_prop_growth = st.number_input(
+                "Property Growth (%/yr)",
+                min_value=-5.0,
+                max_value=10.0,
+                value=2.0,
+                step=0.5,
+                key="dash_sim_prop_growth",
+            )
+    else:
+        sim_prop_growth = 0.0
 
     proj_df, milestones = dashboard_logic.build_net_worth_projection_df(
         nw_breakdown_df=nw_breakdown_df,
         nw_sources_df=nw_sources_df,
-        stocks_df=stocks_df,
-        mortgage_schedule_df=mortgage_schedule_df,
+        stocks_df=stocks_df if show_stocks else pd.DataFrame(),
+        mortgage_schedule_df=mortgage_schedule_df if show_mortgage else pd.DataFrame(),
         horizon_years=horizon_yrs,
         monthly_cash_savings=sim_cash_sav,
         equity_annual_return_pct=sim_eq_ret,
@@ -320,43 +360,51 @@ def _render_projection_simulator_fragment(
             f"€{end_row['total_net_worth']:,.0f}",
             delta=f"{end_row['total_net_worth'] - base_row['total_net_worth']:+,.0f} € vs today",
         )
-        m4.metric(
-            "Liquid + Stocks ≥ Mortgage Milestone",
-            str(milestones.get("liquid_covers_mortgage") or "Beyond Horizon"),
-            delta=f"€1M NW: {milestones.get('nw_1m') or 'Beyond Horizon'}",
-            delta_color="off",
-            help="Month when Liquid Cash + Vested Stocks exceed the remaining Mortgage Debt.",
-        )
+        if show_mortgage and float(base_row.get("remaining_mortgage", 0.0) or 0.0) > 0:
+            m4.metric(
+                "Liquid + Stocks ≥ Mortgage Milestone" if show_stocks else "Liquid Cash ≥ Mortgage Milestone",
+                str(milestones.get("liquid_covers_mortgage") or "Beyond Horizon"),
+                delta=f"€1M NW: {milestones.get('nw_1m') or 'Beyond Horizon'}",
+                delta_color="off",
+                help="Month when Liquid Cash (+ Stocks if enabled) exceeds remaining Mortgage Debt.",
+            )
+        else:
+            tot_gain = float(end_row["total_net_worth"] - base_row["total_net_worth"])
+            avg_yr_gain = tot_gain / max(horizon_yrs, 1)
+            m4.metric(
+                f"Projected {horizon_yrs}Y Net Growth",
+                f"{tot_gain:+,.0f} €",
+                delta=f"{avg_yr_gain:+,.0f} €/yr avg",
+                delta_color="off",
+            )
 
         ui.render_net_worth_projection_chart(proj_df)
 
         with st.expander("📋 View Annual Projected Balance Sheet Table", expanded=False):
             annual_proj = proj_df[proj_df["step_month"] % 12 == 0].copy()
+            disp_cols = ["month", "total_net_worth", "cash_and_savings"]
+            if show_stocks:
+                disp_cols.append("equity_stocks")
+            if show_pension:
+                disp_cols.append("pension")
+            if show_property:
+                disp_cols.append("home_equity")
+            if show_mortgage:
+                disp_cols.append("remaining_mortgage")
+            if show_loans:
+                disp_cols.append("receivables_loans")
             st.dataframe(
-                annual_proj[
-                    [
-                        "month",
-                        "total_net_worth",
-                        "liquid_and_invested",
-                        "remaining_mortgage",
-                        "cash_and_savings",
-                        "equity_stocks",
-                        "pension",
-                        "home_equity",
-                        "receivables_loans",
-                    ]
-                ],
+                annual_proj[disp_cols],
                 use_container_width=True,
                 hide_index=True,
                 column_config={
                     "month": st.column_config.TextColumn("Month"),
                     "total_net_worth": st.column_config.NumberColumn("Projected Net Worth", format="euro", step=1),
-                    "liquid_and_invested": st.column_config.NumberColumn("Liquid + Stocks", format="euro", step=1),
-                    "remaining_mortgage": st.column_config.NumberColumn("Remaining Mortgage", format="euro", step=1),
                     "cash_and_savings": st.column_config.NumberColumn("Cash & Savings", format="euro", step=1),
                     "equity_stocks": st.column_config.NumberColumn("Stocks / Equity", format="euro", step=1),
                     "pension": st.column_config.NumberColumn("Pension", format="euro", step=1),
                     "home_equity": st.column_config.NumberColumn("Net Home Equity", format="euro", step=1),
+                    "remaining_mortgage": st.column_config.NumberColumn("Remaining Mortgage", format="euro", step=1),
                     "receivables_loans": st.column_config.NumberColumn("Loan Receivables", format="euro", step=1),
                 },
             )
@@ -875,97 +923,168 @@ with tab_wealth:
 # TAB 5: FUTURE PROJECTIONS & TRAJECTORY ("Where are we headed?")
 # ==============================================================================
 with tab_future:
-    vest_df, vest_meta = dashboard_logic.build_upcoming_vesting_schedule(stocks_df)
-    mort_proj_df, mort_meta = dashboard_logic.build_upcoming_mortgage_paydown(mortgage_schedule_df)
+    if config.is_family_mode():
+        from backend.services import settings_service as _dash_settings_svc
+        _hh_cfg = _dash_settings_svc.get_household_settings()
+        _fut_mods = {
+            "stocks": bool(_hh_cfg.get("module_stocks", False)),
+            "mortgage": bool(_hh_cfg.get("module_mortgage", False)),
+            "pension": bool(_hh_cfg.get("module_pension", False)),
+            "property": bool(_hh_cfg.get("module_property", False)),
+            "loans": bool(_hh_cfg.get("module_loans", False)),
+        }
+    else:
+        _fut_mods = {"stocks": True, "mortgage": True, "pension": True, "property": True, "loans": True}
 
-    st.subheader("📅 Scheduled Deterministic Inflows & Debt Paydown")
-    f_kpi1, f_kpi2, f_kpi3, f_kpi4 = st.columns(4)
-    f_kpi1.metric(
-        "Next 12M Scheduled GSU Vests",
-        f"€{vest_meta.get('next_12m_eur', 0):,.0f}",
-        delta="After-tax est.",
-        delta_color="off",
-    )
-    f_kpi2.metric(
-        "Total Remaining Unvested GSUs",
-        f"€{vest_meta.get('total_unvested_eur', 0):,.0f}",
-        delta=f"{vest_meta.get('total_unvested_gsus', 0)} GSUs scheduled",
-        delta_color="off",
-    )
-    f_kpi3.metric(
-        "Next 12M Mortgage Principal Paydown",
-        f"€{mort_meta.get('next_12m_principal', 0):,.0f}",
-        delta=f"Interest: €{mort_meta.get('next_12m_interest', 0):,.0f}",
-        delta_color="off",
-    )
-    f_kpi4.metric(
-        "Projected Mortgage Payoff",
-        str(mort_meta.get("payoff_month", "N/A")),
-        delta=f"{mort_meta.get('remaining_months', 0)} months remaining",
-        delta_color="off",
-    )
+    _show_gsu_block = _fut_mods["stocks"]
+    _show_mort_block = _fut_mods["mortgage"]
 
-    det_c1, det_c2 = st.columns([1.05, 1.0])
-    with det_c1:
-        st.markdown("**📈 Upcoming GSU Vesting Schedule (After-Tax EUR)**")
-        if not vest_df.empty:
-            st.vega_lite_chart(
-                vest_df,
-                {
-                    "height": 260,
-                    "view": {"stroke": "transparent"},
-                    "mark": {"type": "bar", "color": "#12b5cb", "cornerRadiusEnd": 3},
-                    "encoding": {
-                        "x": {"field": "month", "type": "nominal", "title": None, "axis": {"labelAngle": -45}},
-                        "y": {"field": "incremental_after_tax_eur", "type": "quantitative", "title": "Monthly Vested Value (€)"},
-                        "tooltip": [
-                            {"field": "month", "type": "nominal", "title": "Vest Month"},
-                            {"field": "gsus_vesting", "type": "quantitative", "title": "GSUs Vesting"},
-                            {"field": "incremental_after_tax_eur", "type": "quantitative", "title": "Est. After-Tax (€)", "format": ",.0f"},
-                            {"field": "grants", "type": "nominal", "title": "Grants"},
-                        ],
-                    },
-                },
-                use_container_width=True,
+    if _show_gsu_block or _show_mort_block:
+        vest_df, vest_meta = (
+            dashboard_logic.build_upcoming_vesting_schedule(stocks_df)
+            if _show_gsu_block
+            else (pd.DataFrame(), {})
+        )
+        mort_proj_df, mort_meta = (
+            dashboard_logic.build_upcoming_mortgage_paydown(mortgage_schedule_df)
+            if _show_mort_block
+            else (pd.DataFrame(), {})
+        )
+
+        st.subheader(
+            "📅 Scheduled Deterministic Inflows & Debt Paydown"
+            if (_show_gsu_block and _show_mort_block)
+            else ("📅 Scheduled Mortgage Paydown" if _show_mort_block else "📅 Scheduled Equity Vesting")
+        )
+
+        if _show_gsu_block and _show_mort_block:
+            f_kpi1, f_kpi2, f_kpi3, f_kpi4 = st.columns(4)
+            f_kpi1.metric(
+                "Next 12M Scheduled GSU Vests",
+                f"€{vest_meta.get('next_12m_eur', 0):,.0f}",
+                delta="After-tax est.",
+                delta_color="off",
             )
-            with st.expander("View Monthly Future Vesting Table", expanded=False):
-                st.dataframe(
-                    vest_df,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "month": st.column_config.TextColumn("Vest Month"),
-                        "gsus_vesting": st.column_config.NumberColumn("GSUs Vesting", format="localized", step=1),
-                        "incremental_after_tax_eur": st.column_config.NumberColumn("Est. After-Tax (€)", format="euro", step=1),
-                        "grants": st.column_config.TextColumn("Grants"),
-                    },
-                )
+            f_kpi2.metric(
+                "Total Remaining Unvested GSUs",
+                f"€{vest_meta.get('total_unvested_eur', 0):,.0f}",
+                delta=f"{vest_meta.get('total_unvested_gsus', 0)} GSUs scheduled",
+                delta_color="off",
+            )
+            f_kpi3.metric(
+                "Next 12M Mortgage Principal Paydown",
+                f"€{mort_meta.get('next_12m_principal', 0):,.0f}",
+                delta=f"Interest: €{mort_meta.get('next_12m_interest', 0):,.0f}",
+                delta_color="off",
+            )
+            f_kpi4.metric(
+                "Projected Mortgage Payoff",
+                str(mort_meta.get("payoff_month", "N/A")),
+                delta=f"{mort_meta.get('remaining_months', 0)} months remaining",
+                delta_color="off",
+            )
+        elif _show_mort_block:
+            m_k1, m_k2 = st.columns(2)
+            m_k1.metric(
+                "Next 12M Mortgage Principal Paydown",
+                f"€{mort_meta.get('next_12m_principal', 0):,.0f}",
+                delta=f"Interest: €{mort_meta.get('next_12m_interest', 0):,.0f}",
+                delta_color="off",
+            )
+            m_k2.metric(
+                "Projected Mortgage Payoff",
+                str(mort_meta.get("payoff_month", "N/A")),
+                delta=f"{mort_meta.get('remaining_months', 0)} months remaining",
+                delta_color="off",
+            )
+        elif _show_gsu_block:
+            g_k1, g_k2 = st.columns(2)
+            g_k1.metric(
+                "Next 12M Scheduled Vests",
+                f"€{vest_meta.get('next_12m_eur', 0):,.0f}",
+                delta="After-tax est.",
+                delta_color="off",
+            )
+            g_k2.metric(
+                "Total Remaining Unvested",
+                f"€{vest_meta.get('total_unvested_eur', 0):,.0f}",
+                delta=f"{vest_meta.get('total_unvested_gsus', 0)} units scheduled",
+                delta_color="off",
+            )
+
+        if _show_gsu_block and _show_mort_block:
+            det_c1, det_c2 = st.columns([1.05, 1.0])
+        elif _show_gsu_block:
+            det_c1, det_c2 = st.container(), None
         else:
-            st.info("No future unvested GSU rows found in `assets.stocks`.")
+            det_c1, det_c2 = None, st.container()
 
-    with det_c2:
-        st.markdown("**🏠 Scheduled Mortgage Amortization Horizon**")
-        if not mort_proj_df.empty:
-            st.dataframe(
-                mort_proj_df,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "horizon": st.column_config.TextColumn("Horizon"),
-                    "months": st.column_config.NumberColumn("Months", format="localized", step=1),
-                    "principal_paid_eur": st.column_config.NumberColumn("Principal Paid (€)", format="euro", step=1),
-                    "interest_paid_eur": st.column_config.NumberColumn("Interest Cost (€)", format="euro", step=1),
-                    "principal_share_pct": st.column_config.ProgressColumn(
-                        "Principal Share", format="%.1f%%", min_value=0, max_value=100
-                    ),
-                    "ending_balance_eur": st.column_config.NumberColumn("Ending Debt (€)", format="euro", step=1),
-                },
-            )
+        if det_c1 is not None:
+            with det_c1:
+                st.markdown("**📈 Upcoming Vesting Schedule (After-Tax EUR)**")
+                if not vest_df.empty:
+                    st.vega_lite_chart(
+                        vest_df,
+                        {
+                            "height": 260,
+                            "view": {"stroke": "transparent"},
+                            "mark": {"type": "bar", "color": "#12b5cb", "cornerRadiusEnd": 3},
+                            "encoding": {
+                                "x": {"field": "month", "type": "nominal", "title": None, "axis": {"labelAngle": -45}},
+                                "y": {"field": "incremental_after_tax_eur", "type": "quantitative", "title": "Monthly Vested Value (€)"},
+                                "tooltip": [
+                                    {"field": "month", "type": "nominal", "title": "Vest Month"},
+                                    {"field": "gsus_vesting", "type": "quantitative", "title": "Units Vesting"},
+                                    {"field": "incremental_after_tax_eur", "type": "quantitative", "title": "Est. After-Tax (€)", "format": ",.0f"},
+                                    {"field": "grants", "type": "nominal", "title": "Grants"},
+                                ],
+                            },
+                        },
+                        use_container_width=True,
+                    )
+                    with st.expander("View Monthly Future Vesting Table", expanded=False):
+                        st.dataframe(
+                            vest_df,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "month": st.column_config.TextColumn("Vest Month"),
+                                "gsus_vesting": st.column_config.NumberColumn("Units Vesting", format="localized", step=1),
+                                "incremental_after_tax_eur": st.column_config.NumberColumn("Est. After-Tax (€)", format="euro", step=1),
+                                "grants": st.column_config.TextColumn("Grants"),
+                            },
+                        )
+                else:
+                    st.info("No upcoming vesting rows found.")
 
-    st.divider()
+        if det_c2 is not None:
+            with det_c2:
+                st.markdown("**🏠 Scheduled Mortgage Amortization Horizon**")
+                if not mort_proj_df.empty:
+                    st.dataframe(
+                        mort_proj_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "horizon": st.column_config.TextColumn("Horizon"),
+                            "months": st.column_config.NumberColumn("Months", format="localized", step=1),
+                            "principal_paid_eur": st.column_config.NumberColumn("Principal Paid (€)", format="euro", step=1),
+                            "interest_paid_eur": st.column_config.NumberColumn("Interest Cost (€)", format="euro", step=1),
+                            "principal_share_pct": st.column_config.ProgressColumn(
+                                "Principal Share", format="%.1f%%", min_value=0, max_value=100
+                            ),
+                            "ending_balance_eur": st.column_config.NumberColumn("Ending Debt (€)", format="euro", step=1),
+                        },
+                    )
+        st.divider()
+
     st.subheader(
         "🔮 Interactive 1–15 Year Net Worth Trajectory Simulator",
-        help="Combines your current balances, scheduled future GSU vests, and scheduled mortgage principal paydown with customizable savings and market growth assumptions.",
+        help=(
+            "Projects your future net worth from your current balances and customizable monthly savings assumptions."
+            if config.is_family_mode()
+            else "Combines your current balances, scheduled future GSU vests, and scheduled mortgage principal paydown with customizable savings and market growth assumptions."
+        ),
     )
     _render_projection_simulator_fragment(
         nw_breakdown_df=nw_breakdown_df,
@@ -973,4 +1092,5 @@ with tab_future:
         stocks_df=stocks_df,
         mortgage_schedule_df=mortgage_schedule_df,
         pulse_metrics=pulse_metrics,
+        enabled_modules=_fut_mods,
     )

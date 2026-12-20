@@ -48,10 +48,15 @@ def _render_mortgage_sandbox_fragment(forward_defaults: dict, future_events_df: 
     with top_c1:
         rate_val = float(cur_kpis.get("current_rate", 0.0) or 0.0)
         pre_cgt_eq = float(cur_kpis.get("pre_cgt_equiv_pct", rate_val) or rate_val)
-        st.caption(
-            f"Forward simulation from current balance (`€{forward_defaults['balance']:,.0f}`) vs. your current official trajectory · "
-            f"Overpaying a **{rate_val:.2f}%** mortgage ≈ **{pre_cgt_eq:.2f}%** guaranteed pre-33%-CGT investment return."
-        )
+        if config.is_family_mode():
+            st.caption(
+                f"Forward simulation from current balance (`€{forward_defaults['balance']:,.0f}`) vs. your current mortgage trajectory."
+            )
+        else:
+            st.caption(
+                f"Forward simulation from current balance (`€{forward_defaults['balance']:,.0f}`) vs. your current official trajectory · "
+                f"Overpaying a **{rate_val:.2f}%** mortgage ≈ **{pre_cgt_eq:.2f}%** guaranteed pre-33%-CGT investment return."
+            )
     with top_c2:
         if st.button(
             "🔄 Reset to Current Terms",
