@@ -513,31 +513,6 @@ with tab_property:
 # =====================================================================
 with tab_stocks:
     price_meta = stocks_service.get_latest_stock_price_meta()
-    hdr_col1, hdr_col2 = st.columns([3, 1])
-    with hdr_col1:
-        if price_meta and price_meta.get("goog_eur"):
-            upd_raw = price_meta.get("updated_at")
-            upd_str = pd.to_datetime(upd_raw).strftime("%Y-%m-%d %H:%M UTC") if upd_raw is not None else "N/A"
-            st.caption(
-                f"Mark-to-Market Valuation active · Cached `{config.STOCK_TICKER}`: "
-                f"**€{float(price_meta['goog_eur']):,.2f}** "
-                f"(${float(price_meta['goog_usd']):,.2f} × {float(price_meta['usd_eur']):.4f}) · "
-                f"Updated: {upd_str}"
-            )
-    with hdr_col2:
-        if st.button(
-            "🔄 Refresh Prices & Vesting",
-            use_container_width=True,
-            key="refresh_stocks_prices_btn",
-            help="Fetches latest STOCK & USD/EUR prices via yfinance, auto-promotes passed vest dates, and updates Net Worth.",
-        ):
-            with st.spinner("Refreshing STOCK/EUR prices & rebuilding Net Worth..."):
-                ok, msg, _ = stocks_service.refresh_prices_and_vesting()
-            if ok:
-                st.session_state.assets_save_banner = f"🎉 {msg}"
-                st.rerun()
-            else:
-                st.error(f"🚨 {msg}")
 
     stocks_df = None
     monthly_history_df = pd.DataFrame()
