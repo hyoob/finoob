@@ -6,8 +6,7 @@ from backend.infrastructure import db_client, queries
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def get_dim_loans(table_id):
-    """Fetches dim_loans from BigQuery."""
+def _get_dim_loans_cached(table_id, cache_scope=""):
     rows = db_client.run_query(queries.get_dim_loans_query(table_id))
     if not rows:
         return pd.DataFrame(columns=[
@@ -24,20 +23,38 @@ def get_dim_loans(table_id):
     return pd.DataFrame(rows)
 
 
+def get_dim_loans(table_id):
+    """Fetches dim_loans from DuckDB."""
+    return _get_dim_loans_cached(table_id, cache_scope=config.get_cache_scope())
+
+
 @st.cache_data(ttl=60, show_spinner=False)
-def get_loan_receivables(view_id):
-    """Fetches monthly loan receivable balances from view_loan_receivables."""
+def _get_loan_receivables_cached(view_id, cache_scope=""):
     rows = db_client.run_query(queries.get_loan_receivables_query(view_id))
     return pd.DataFrame(rows) if rows else pd.DataFrame()
 
 
+def get_loan_receivables(view_id):
+    """Fetches monthly loan receivable balances from view_loan_receivables."""
+    return _get_loan_receivables_cached(view_id, cache_scope=config.get_cache_scope())
+
+
 @st.cache_data(ttl=60, show_spinner=False)
-def get_loan_transactions(tx_table_id, loans_table_id):
-    """Fetches all bank transactions matched to loans via funding_label or transaction_label."""
+def _get_loan_transactions_cached(tx_table_id, loans_table_id, accounts_table_id, cache_scope=""):
     rows = db_client.run_query(
-        queries.get_loan_transactions_query(tx_table_id, loans_table_id, config.ACCOUNTS_TABLE_ID)
+        queries.get_loan_transactions_query(tx_table_id, loans_table_id, accounts_table_id)
     )
     return pd.DataFrame(rows) if rows else pd.DataFrame()
+
+
+def get_loan_transactions(tx_table_id, loans_table_id):
+    """Fetches all bank transactions matched to loans via funding_label or transaction_label."""
+    return _get_loan_transactions_cached(
+        tx_table_id,
+        loans_table_id,
+        config.ACCOUNTS_TABLE_ID,
+        cache_scope=config.get_cache_scope(),
+    )
 
 
 def save_dim_loans(table_id, edited_loans_df):
@@ -62,12 +79,16 @@ def save_dim_loans(table_id, edited_loans_df):
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def get_dim_property_assets(table_id):
-    """Fetches dim_property_assets from BigQuery."""
+def _get_dim_property_assets_cached(table_id, cache_scope=""):
     rows = db_client.run_query(queries.get_dim_property_assets_query(table_id))
     if not rows:
         return pd.DataFrame(columns=["property_name", "valuation_date", "valuation_amount"])
     return pd.DataFrame(rows)
+
+
+def get_dim_property_assets(table_id):
+    """Fetches dim_property_assets from DuckDB."""
+    return _get_dim_property_assets_cached(table_id, cache_scope=config.get_cache_scope())
 
 
 def save_dim_property_assets(table_id, edited_prop_df):
@@ -92,13 +113,21 @@ def save_dim_property_assets(table_id, edited_prop_df):
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def get_pension_overview_data(monthly_view_id, raw_table_id):
-    """Fetches pension monthly balances and raw contribution rows from DuckDB."""
+def _get_pension_overview_data_cached(monthly_view_id, raw_table_id, cache_scope=""):
     monthly_rows = db_client.run_query(queries.get_pension_monthly_query(monthly_view_id))
     raw_rows = db_client.run_query(queries.get_pension_raw_query(raw_table_id))
     monthly_df = pd.DataFrame(monthly_rows) if monthly_rows else pd.DataFrame()
     raw_df = pd.DataFrame(raw_rows) if raw_rows else pd.DataFrame()
     return monthly_df, raw_df
+
+
+def get_pension_overview_data(monthly_view_id, raw_table_id):
+    """Fetches pension monthly balances and raw contribution rows from DuckDB."""
+    return _get_pension_overview_data_cached(
+        monthly_view_id,
+        raw_table_id,
+        cache_scope=config.get_cache_scope(),
+    )
 
 
 def save_pension_raw_data(edited_df: pd.DataFrame) -> tuple[bool, str]:

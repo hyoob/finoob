@@ -1,27 +1,62 @@
 import os
 import streamlit as st
 
+
+def _safe_secret_get(key, default=None):
+    try:
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
+
+
+# --- Application Mode ---
+# `personal`      : Single-user local DuckDB (`data/finoob.duckdb` & `finoob_dev.duckdb`) + GCS/BQ backup
+# `family_gdrive` : Multi-user stateless web app with Google OAuth + per-user Google Drive (`Finoob/finoob.duckdb`)
+FINOOB_MODE = (
+    os.environ.get("FINOOB_MODE")
+    or _safe_secret_get("finoob_mode")
+    or "personal"
+).strip().lower()
+if FINOOB_MODE not in ("personal", "family_gdrive"):
+    FINOOB_MODE = "personal"
+
+
+def get_mode() -> str:
+    return FINOOB_MODE
+
+
+def is_family_mode() -> bool:
+    return FINOOB_MODE == "family_gdrive"
+
+
 # --- Environment ---
 # Priority:
-# 1. Runtime session override (`st.session_state["active_environment"]` from sidebar switcher)
-# 2. OS environment variable (`FINOOB_ENV=prod` or `FINOOB_ENV=dev`)
-# 3. `.streamlit/secrets.toml` (`environment = "dev"` or `"prod"`)
-DEFAULT_ENV = (os.environ.get("FINOOB_ENV") or st.secrets.get("environment") or "").strip().lower()
-if DEFAULT_ENV not in ["dev", "prod"]:
-    st.error(
-        f"🚨 CONFIG ERROR: Environment must be 'dev' or 'prod' (via FINOOB_ENV or secrets.toml). Got: '{DEFAULT_ENV}'"
-    )
-    st.stop()
+# 1. In `family_gdrive` mode: always 'prod' (no DEV/PROD switcher exposed)
+# 2. Runtime session override (`st.session_state["active_environment"]` from sidebar switcher)
+# 3. OS environment variable (`FINOOB_ENV=prod` or `FINOOB_ENV=dev`)
+# 4. `.streamlit/secrets.toml` (`environment = "dev"` or `"prod"`)
+if is_family_mode():
+    DEFAULT_ENV = "prod"
+else:
+    DEFAULT_ENV = (os.environ.get("FINOOB_ENV") or _safe_secret_get("environment") or "").strip().lower()
+    if DEFAULT_ENV not in ["dev", "prod"]:
+        st.error(
+            f"🚨 CONFIG ERROR: Environment must be 'dev' or 'prod' (via FINOOB_ENV or secrets.toml). Got: '{DEFAULT_ENV}'"
+        )
+        st.stop()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 DUCKDB_PROD_PATH = os.path.join(DATA_DIR, "finoob.duckdb")
 DUCKDB_DEV_PATH = os.path.join(DATA_DIR, "finoob_dev.duckdb")
 CLOUD_SYNC_STATUS_PATH = os.path.join(DATA_DIR, "cloud_sync_status.json")
+SHM_BASE_DIR = "/dev/shm/finoob" if os.path.isdir("/dev/shm") else os.path.join(DATA_DIR, "sessions")
 
 # --- Database & Cloud Backup Configuration ---
-BQ_PROJECT_ID = st.secrets.get("gcp_service_account", {}).get("project_id", "finoob")
-GCS_BACKUP_BUCKET = st.secrets.get("bigquery", {}).get("gcs_backup_bucket", "backup_bucket")
+_gcp_sa = _safe_secret_get("gcp_service_account", {}) or {}
+_bq_cfg = _safe_secret_get("bigquery", {}) or {}
+BQ_PROJECT_ID = _gcp_sa.get("project_id", "finoob") if isinstance(_gcp_sa, dict) else "finoob"
+GCS_BACKUP_BUCKET = _bq_cfg.get("gcs_backup_bucket", "backup_bucket") if isinstance(_bq_cfg, dict) else "backup_bucket"
 DEV_DATASET_ID = "dev"
 
 # Production vs. Dev Sandbox Table IDs (all dev sandbox tables live in `finoob.dev.*`)
@@ -57,15 +92,32 @@ LOAN_RECEIVABLES_VIEW_ID = f"{BQ_PROJECT_ID}.assets.view_loan_receivables"
 PENSION_MONTHLY_VIEW_ID = f"{BQ_PROJECT_ID}.assets.view_pension_monthly"
 PENSION_RAW_TABLE_ID = f"{BQ_PROJECT_ID}.assets.raw_pension_gsheet"
 STOCKS_TABLE_ID = f"{BQ_PROJECT_ID}.assets.stocks"
+SETTINGS_TABLE_ID = f"{BQ_PROJECT_ID}.settings.dim_config"
 STOCK_TICKER = "STOCK"
+
+
+def get_active_env() -> str:
+    """Returns active environment ('dev' or 'prod') from session_state (always 'prod' in family mode)."""
+    if is_family_mode():
+        return "prod"
+    try:
+        active = st.session_state.get("active_environment")
+        if active in ("dev", "prod"):
+            return active
+    except Exception:
+        pass
+    return DEFAULT_ENV
 
 
 def set_environment(env):
     """Updates active environment ('dev' or 'prod') and rebinds all mutable table constants."""
     global ENV, ACCOUNTS_TABLE_ID, OWNERS_TABLE_ID, CATEGORIES_TABLE_ID, LOANS_TABLE_ID, PROPERTY_ASSETS_TABLE_ID, MORTGAGE_TABLE_ID
-    target = str(env or DEFAULT_ENV).strip().lower()
-    if target not in ("dev", "prod"):
-        target = DEFAULT_ENV
+    if is_family_mode():
+        target = "prod"
+    else:
+        target = str(env or DEFAULT_ENV).strip().lower()
+        if target not in ("dev", "prod"):
+            target = DEFAULT_ENV
     ENV = target
     try:
         st.session_state["active_environment"] = ENV
@@ -82,19 +134,29 @@ def set_environment(env):
 
 def sync_environment():
     """Synchronizes module-level environment and table pointers with st.session_state."""
-    try:
-        active = st.session_state.get("active_environment")
-    except Exception:
-        active = None
-    return set_environment(active or DEFAULT_ENV)
+    return set_environment(get_active_env())
 
 
 def get_table_id():
-    return TRANSACTIONS_DEV_TABLE_ID if ENV == "dev" else TRANSACTIONS_PROD_TABLE_ID
+    return TRANSACTIONS_DEV_TABLE_ID if get_active_env() == "dev" else TRANSACTIONS_PROD_TABLE_ID
 
 
 def get_duckdb_path():
-    return DUCKDB_DEV_PATH if ENV == "dev" else DUCKDB_PROD_PATH
+    from backend.infrastructure import user_context
+
+    return user_context.get_current_context().db_path
+
+
+def get_active_user_id() -> str:
+    from backend.infrastructure import user_context
+
+    return user_context.get_current_context().user_id
+
+
+def get_cache_scope() -> str:
+    from backend.infrastructure import user_context
+
+    return user_context.get_cache_scope()
 
 
 # Initialize module-level variables on import

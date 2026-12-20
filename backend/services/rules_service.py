@@ -28,7 +28,7 @@ def infer_default_spend_bucket(category_name):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def _fetch_categories_payload_cached(table_id):
+def _fetch_categories_payload_cached(table_id, cache_scope=""):
     """
     Fetches all categories, their spend_bucket, and nested keyword rules from
     `finoob.categories.dim_categories` in BigQuery.
@@ -86,15 +86,21 @@ def clear_categories_cache():
 
 def get_all_categories():
     """
-    Service Capability: Fetch the latest category tree ({category: [rule_dicts]}) from BigQuery.
+    Service Capability: Fetch the latest category tree ({category: [rule_dicts]}) from DuckDB.
     """
-    cats_dict, _ = _fetch_categories_payload_cached(config.CATEGORIES_TABLE_ID)
+    cats_dict, _ = _fetch_categories_payload_cached(
+        config.CATEGORIES_TABLE_ID,
+        cache_scope=config.get_cache_scope(),
+    )
     return copy.deepcopy(cats_dict)
 
 
 def get_category_bucket_map():
-    """Returns {category: spend_bucket} from `finoob.categories.dim_categories`."""
-    _, bucket_map = _fetch_categories_payload_cached(config.CATEGORIES_TABLE_ID)
+    """Returns {category: spend_bucket} from `categories.dim_categories`."""
+    _, bucket_map = _fetch_categories_payload_cached(
+        config.CATEGORIES_TABLE_ID,
+        cache_scope=config.get_cache_scope(),
+    )
     return dict(bucket_map)
 
 
