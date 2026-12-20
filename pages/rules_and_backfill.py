@@ -1,6 +1,7 @@
 import copy
 import streamlit as st
 import ui
+from backend import i18n
 from backend.domain import categorization_logic, reimbursement_logic, transaction_logic
 from backend.services import (
     app_service,
@@ -12,7 +13,7 @@ from backend.services import (
 ui.init_page("Categories & Backfill")
 categories, category_options, account_map, table_id = app_service.load_global_context()
 
-st.title("🏷️ Categories & Backfill Tools")
+st.title(i18n.t("page.rules.title"))
 
 # Persistent toast / status notifications
 if "pending_success" in st.session_state:
@@ -22,9 +23,9 @@ if "pending_success" in st.session_state:
 ui.display_status_message()
 
 tab_manage, tab_categorize, tab_reimb = st.tabs([
-    "📂 Manage Categories & Rules",
-    "🏷️ Categorize Existing (Backfill)",
-    "💰 Link Reimbursements (Backfill)",
+    i18n.t("rules.tab.manage"),
+    i18n.t("rules.tab.backfill"),
+    i18n.t("rules.tab.reimb"),
 ])
 
 # =====================================================================
@@ -49,11 +50,11 @@ with tab_manage:
     if "manage_cats_snapshot" not in st.session_state:
         st.session_state.manage_cats_snapshot = copy.deepcopy(st.session_state.manage_cats)
 
-    with st.expander("➕ Add New Category"):
+    with st.expander(i18n.t("rules.add_cat")):
         c1, c2, c3 = st.columns([2.2, 1.5, 1.0])
-        new_cat_name = c1.text_input("Category Name", placeholder="e.g., Subscription", key="new_cat_name_input")
+        new_cat_name = c1.text_input(i18n.t("rules.cat_name"), placeholder="e.g., Subscription", key="new_cat_name_input")
         new_cat_bucket = c2.selectbox(
-            "Spend Bucket",
+            i18n.t("rules.spend_bucket"),
             options=BUCKET_OPTIONS,
             index=1,
             key="new_cat_bucket_select",
@@ -61,7 +62,7 @@ with tab_manage:
         )
 
         c3.write("")
-        if c3.button("Create Category", type="primary", key="create_cat_btn", use_container_width=True):
+        if c3.button(i18n.t("rules.create_cat"), type="primary", key="create_cat_btn", use_container_width=True):
             if new_cat_name:
                 if new_cat_name in st.session_state.manage_cats:
                     st.warning("Category already exists.")
@@ -79,17 +80,17 @@ with tab_manage:
                     else:
                         st.error(message)
 
-    with st.expander("🗑️ Remove Category"):
+    with st.expander(i18n.t("rules.remove_cat")):
         c1, c2 = st.columns([3, 1])
         current_categories = list(st.session_state.manage_cats.keys())
         cat_to_remove = c1.selectbox(
-            "Select Category",
+            i18n.t("rules.cat_name"),
             options=current_categories,
             key="remove_cat_select",
             index=None,
         )
 
-        if c2.button("Remove Category", type="primary", key="remove_cat_btn"):
+        if c2.button(i18n.t("rules.remove_btn"), type="primary", key="remove_cat_btn"):
             if cat_to_remove:
                 del st.session_state.manage_cats[cat_to_remove]
                 st.session_state.manage_cat_buckets.pop(cat_to_remove, None)
@@ -105,13 +106,13 @@ with tab_manage:
                     st.error(message)
 
     st.subheader(
-        "📂 Manage Keywords",
+        i18n.t("rules.keywords_hdr"),
         help="Keywords match whole words (case-insensitive) by default. Use `*` at the start/end for partial word matches (e.g. `DELIVERO*`, `*SPAR*`). Set Min / Max Amount for amount-specific rules.",
     )
 
     all_categories = list(st.session_state.manage_cats.keys())
     view_options = ["Show All"] + all_categories
-    selected_view = st.selectbox("Select a Category to edit:", view_options, index=0, key="manage_cats_view_select")
+    selected_view = st.selectbox(i18n.t("rules.select_cat"), view_options, index=0, key="manage_cats_view_select")
 
     if selected_view:
         if "current_view_name" not in st.session_state or st.session_state.current_view_name != selected_view:

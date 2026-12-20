@@ -34,6 +34,20 @@ chosen_lang = st.radio(
     help=i18n.t("settings.lang_help"),
 )
 
+target_lang_lbl = "Français" if chosen_lang == "fr" else "English"
+if st.button(
+    i18n.t("settings.translate_cats_btn", target=target_lang_lbl),
+    help=i18n.t("settings.translate_cats_help"),
+    key="translate_default_cats_btn",
+):
+    with st.spinner("..."):
+        ok_t, msg_t = settings_service.translate_default_categories(chosen_lang)
+    if ok_t:
+        st.toast(msg_t, icon="✅")
+        st.rerun()
+    else:
+        st.error(msg_t)
+
 st.divider()
 
 # --- 2. Enabled Modules ---

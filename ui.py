@@ -1494,6 +1494,7 @@ def render_executive_pulse_cards(pulse, period_kpis):
     """Renders the 2-row Executive Pulse KPI scorecard on Tab 1."""
     if not pulse:
         return
+    from backend import i18n
 
     r1c1, r1c2, r1c3, r1c4 = st.columns(4)
 
@@ -1504,37 +1505,37 @@ def render_executive_pulse_cards(pulse, period_kpis):
         nw_delta = f"{mom_val:+,.0f} € ({mom_pct:+.1f}% MoM)" if mom_pct is not None else f"{mom_val:+,.0f} € MoM"
 
     r1c1.metric(
-        f"Total Net Worth ({pulse.get('latest_nw_month', 'N/A')})",
+        i18n.t("dash.kpi.total_nw", month=pulse.get("latest_nw_month", "N/A")),
         f"€{round(pulse.get('total_nw', 0.0)):,.0f}",
         delta=nw_delta,
-        help="End-of-month total Net Worth across all bank accounts, stocks, pension, loans, property, and mortgage.",
+        help="End-of-month total Net Worth across all active accounts and assets.",
     )
 
     total_nw = pulse.get("total_nw", 0.0) or 1.0
     liq_nw = pulse.get("liquid_nw", 0.0)
     liq_pct = liq_nw / total_nw * 100.0 if total_nw > 0 else 0.0
     r1c2.metric(
-        "Liquid & Market Net Worth",
+        i18n.t("dash.kpi.liquid_nw"),
         f"€{round(liq_nw):,.0f}",
-        delta=f"{liq_pct:.1f}% of Total NW",
+        delta=f"{liq_pct:.1f}%",
         delta_color="off",
-        help="Cash + Savings + Vested Stocks (excludes illiquid Home Equity, Pension, and Loan Receivables).",
+        help="Cash + Savings (+ Vested Stocks if enabled).",
     )
 
     r1c3.metric(
-        "Cash & Savings Runway",
-        f"{pulse.get('cash_runway_months', 0.0):.1f} months",
-        delta=f"€{round(pulse.get('cash_and_savings', 0.0)):,.0f} liquid cash",
+        i18n.t("dash.kpi.cash_runway"),
+        i18n.t("dash.kpi.months_unit", val=pulse.get("cash_runway_months", 0.0)),
+        delta=f"€{round(pulse.get('cash_and_savings', 0.0)):,.0f}",
         delta_color="off",
         help=f"Based on trailing 6-month average Core Spend of €{round(pulse.get('t6m_avg_core_spend', 0.0)):,.0f}/mo.",
     )
 
     r1c4.metric(
-        "Total Liquid Runway (incl. Stocks)",
-        f"{pulse.get('liquid_runway_months', 0.0):.1f} months",
-        delta=f"€{round(pulse.get('t6m_avg_core_spend', 0.0)):,.0f}/mo 6M burn",
+        i18n.t("dash.kpi.liquid_runway") if config.is_family_mode() else "Total Liquid Runway (incl. Stocks)",
+        i18n.t("dash.kpi.months_unit", val=pulse.get("liquid_runway_months", 0.0)),
+        delta=f"€{round(pulse.get('t6m_avg_core_spend', 0.0)):,.0f}/mo",
         delta_color="off",
-        help="Months of trailing 6M Core Spend covered by Cash + Savings + Vested Stocks.",
+        help="Months of trailing 6M Core Spend covered by liquid assets.",
     )
 
     r2c1, r2c2, r2c3, r2c4 = st.columns(4)
@@ -1543,9 +1544,9 @@ def render_executive_pulse_cards(pulse, period_kpis):
     last_prof = pulse.get("last_closed_profit", 0.0)
     last_sr = pulse.get("last_closed_savings_rate", 0.0)
     r2c1.metric(
-        f"Last Closed Month Profit ({last_m})",
+        i18n.t("dash.kpi.last_profit", month=last_m),
         f"€{round(last_prof):+,.0f}",
-        delta=f"{last_sr:.0f}% savings rate (12M avg: {pulse.get('t12m_savings_rate', 0.0):.0f}%)",
+        delta=i18n.t("dash.kpi.savings_rate", sr=last_sr, avg=pulse.get("t12m_savings_rate", 0.0)),
         delta_color="normal" if last_prof >= 0 else "inverse",
     )
 
@@ -1553,9 +1554,9 @@ def render_executive_pulse_cards(pulse, period_kpis):
     t12m_spend = pulse.get("t12m_avg_core_spend", 0.0)
     spend_diff = last_spend - t12m_spend
     r2c2.metric(
-        f"Last Closed Month Core Spend ({last_m})",
+        i18n.t("dash.kpi.last_spend", month=last_m),
         f"€{round(last_spend):,.0f}",
-        delta=f"{round(spend_diff):+,.0f} € vs 12M avg (€{round(t12m_spend):,.0f})",
+        delta=f"{round(spend_diff):+,.0f} € vs 12M (€{round(t12m_spend):,.0f})",
         delta_color="inverse",
     )
 

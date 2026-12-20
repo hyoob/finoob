@@ -2,6 +2,7 @@ import importlib
 import streamlit as st
 import config
 import ui
+from backend import i18n
 from backend.domain import account_logic
 from backend.infrastructure import db_client, enable_banking_client, queries
 from backend.services import accounts_service, app_service
@@ -19,14 +20,14 @@ if "_accounts_modules_reloaded_v3" not in st.session_state:
 ui.init_page("Cash & Accounts")
 categories, category_options, account_map, table_id = app_service.load_global_context()
 
-st.title("💳 Cash & Accounts")
+st.title(i18n.t("page.accounts.title"))
 
 if st.session_state.get("accounts_save_banner"):
     st.success(st.session_state.pop("accounts_save_banner"))
 
 tab_overview, tab_manage = st.tabs([
-    "🏦 Accounts Overview & Sync Audit",
-    "✏️ Manage Accounts",
+    i18n.t("acc.tab.overview"),
+    i18n.t("acc.tab.manage"),
 ])
 
 # =====================================================================
@@ -35,7 +36,7 @@ tab_overview, tab_manage = st.tabs([
 with tab_overview:
     f_col1, f_col2 = st.columns([1.5, 2.5])
     with f_col1:
-        show_archived = st.toggle("Show Archived Accounts", value=False)
+        show_archived = st.toggle(i18n.t("acc.show_archived"), value=False)
     full_df = accounts_service.get_accounts_dataframe(show_archived=show_archived)
     owner_options = ["All"] + sorted(
         full_df["owner"].dropna().astype(str).unique().tolist()
@@ -44,7 +45,7 @@ with tab_overview:
     )
     with f_col2:
         selected_owner = st.segmented_control(
-            "Filter by Owner",
+            i18n.t("acc.filter_owner"),
             options=owner_options,
             default="All",
             key="accounts_owner_filter",
@@ -72,11 +73,11 @@ with tab_overview:
         o_vals = "€0"
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Cash & Savings", f"€{total_balance:,.2f}")
-    k2.metric("Checking / Cash Accounts", f"€{cash_total:,.2f}")
-    k3.metric("Savings Accounts", f"€{savings_total:,.2f}")
+    k1.metric(i18n.t("acc.kpi.total"), f"€{total_balance:,.2f}")
+    k2.metric(i18n.t("acc.kpi.checking"), f"€{cash_total:,.2f}")
+    k3.metric(i18n.t("acc.kpi.savings"), f"€{savings_total:,.2f}")
     k4.metric(
-        f"By Owner ({o_labels})",
+        i18n.t("acc.kpi.by_owner", labels=o_labels),
         o_vals,
         help="Total Cash & Savings grouped by account owner.",
     )
@@ -118,10 +119,10 @@ with tab_overview:
     )
 
     st.divider()
-    st.subheader("🩺 Account Sync & Balance Audit")
+    st.subheader(i18n.t("acc.audit.title"))
 
     if st.button(
-        "🔍 Run Balance & Sync Audit",
+        i18n.t("acc.audit.btn"),
         type="primary",
         key="run_balance_audit_btn",
         help="Compares each account's latest recorded balance against its live Open Banking API balance.",
@@ -169,7 +170,7 @@ with tab_overview:
 with tab_manage:
     owner_options = accounts_service.get_owner_options(config.OWNERS_TABLE_ID)
 
-    with st.expander(f"👥 Manage Account Owners ({', '.join(owner_options)})", expanded=False):
+    with st.expander(i18n.t("acc.manage.owners", owners=", ".join(owner_options)), expanded=False):
         dim_owners_df = accounts_service.get_dim_owners_df(config.OWNERS_TABLE_ID)
         edited_owners_df = st.data_editor(
             dim_owners_df,
@@ -179,7 +180,7 @@ with tab_manage:
             hide_index=True,
             key="dim_owners_editor",
         )
-        if st.button("💾 Save Owners", type="primary", key="save_dim_owners_btn"):
+        if st.button(i18n.t("acc.manage.save_owners"), type="primary", key="save_dim_owners_btn"):
             with st.spinner("Saving account owners..."):
                 ok_o, msg_o = accounts_service.save_dim_owners(edited_owners_df, config.OWNERS_TABLE_ID)
             if ok_o:
@@ -189,8 +190,8 @@ with tab_manage:
                 st.error(f"🚨 {msg_o}")
 
     st.markdown(
-        "#### ✏️ Manage Accounts",
-        help="Table: `accounts.dim_accounts`. Keep existing Canonical IDs (`account_id`) unchanged so they remain linked to historical transactions.",
+        i18n.t("acc.manage.accounts"),
+        help="Keep existing Canonical IDs (`account_id`) unchanged so they remain linked to historical transactions.",
     )
 
     dim_accounts_df = accounts_service.get_dim_accounts_df(config.ACCOUNTS_TABLE_ID)
@@ -204,7 +205,7 @@ with tab_manage:
         key="dim_accounts_editor",
     )
 
-    if st.button("💾 Save Accounts & Refresh Net Worth", type="primary", key="save_dim_accounts_btn"):
+    if st.button(i18n.t("acc.manage.save_accounts"), type="primary", key="save_dim_accounts_btn"):
         with st.spinner("Saving accounts and refreshing Net Worth..."):
             ok, msg = accounts_service.save_dim_accounts(edited_accounts_df, config.ACCOUNTS_TABLE_ID)
         if ok:

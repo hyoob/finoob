@@ -108,3 +108,90 @@ def save_household_settings(updates: dict) -> tuple[bool, str]:
         return True, i18n.t("settings.saved_ok")
     except Exception as e:
         return False, str(e)
+
+
+def translate_default_categories(target_lang: str) -> tuple[bool, str]:
+    """
+    Translates any of the 16 built-in starter categories between French and English
+    across both `categories.dim_categories` (preserving spend_bucket & keyword rules)
+    and `bank_transactions.transactions` (leaving custom categories untouched).
+    Also translates default owner 'Commun' <-> 'Joint' if present without collision.
+    """
+    clean_lang = "fr" if str(target_lang or "en").strip().lower() == "fr" else "en"
+    src_list = i18n.STARTER_CATEGORIES_EN if clean_lang == "fr" else i18n.STARTER_CATEGORIES_FR
+    dst_list = i18n.STARTER_CATEGORIES_FR if clean_lang == "fr" else i18n.STARTER_CATEGORIES_EN
+    mapping = {src_name: dst_name for (src_name, _), (dst_name, _) in zip(src_list, dst_list)}
+
+    db_client._ensure_db_files()
+    db_path = config.get_duckdb_path()
+    cats_renamed = 0
+    txs_updated = 0
+
+    try:
+        with user_context.get_db_lock(db_path):
+            con = db_client._connect_duckdb(db_path)
+            try:
+                existing_cats = {
+                    str(r[0])
+                    for r in con.execute("SELECT category FROM categories.dim_categories").fetchall()
+                    if r[0]
+                }
+                for old_name, new_name in mapping.items():
+                    if old_name in existing_cats and new_name not in existing_cats:
+                        con.execute(
+                            "UPDATE categories.dim_categories SET category = ?, updated_at = CURRENT_TIMESTAMP WHERE category = ?",
+                            [new_name, old_name],
+                        )
+                        existing_cats.discard(old_name)
+                        existing_cats.add(new_name)
+                        cats_renamed += 1
+
+                    # Update any transactions tagged with old_name
+                    cnt = con.execute(
+                        "SELECT COUNT(*) FROM bank_transactions.transactions WHERE category = ?",
+                        [old_name],
+                    ).fetchone()[0]
+                    if cnt > 0:
+                        con.execute(
+                            "UPDATE bank_transactions.transactions SET category = ?, last_updated = CURRENT_TIMESTAMP WHERE category = ?",
+                            [new_name, old_name],
+                        )
+                        txs_updated += int(cnt)
+
+                # Translate default owner Commun <-> Joint if present without conflict
+                old_owner, new_owner = ("Joint", "Commun") if clean_lang == "fr" else ("Commun", "Joint")
+                existing_owners = {
+                    str(r[0])
+                    for r in con.execute("SELECT owner_name FROM accounts.dim_owners").fetchall()
+                    if r[0]
+                }
+                if old_owner in existing_owners and new_owner not in existing_owners:
+                    con.execute(
+                        "UPDATE accounts.dim_owners SET owner_name = ?, updated_at = CURRENT_TIMESTAMP WHERE owner_name = ?",
+                        [new_owner, old_owner],
+                    )
+                    con.execute(
+                        "UPDATE accounts.dim_accounts SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE owner = ?",
+                        [new_owner, old_owner],
+                    )
+            finally:
+                con.close()
+
+        db_client.update_net_worth_table()
+        st.cache_data.clear()
+        for k in ("manage_cats", "manage_cat_buckets", "manage_cats_snapshot", "editor_df", "editor_all_df"):
+            try:
+                st.session_state.pop(k, None)
+            except Exception:
+                pass
+        db_client.backup_prod_db_to_gcs(reason="translate_categories", background=False)
+        lang_lbl = "Français" if clean_lang == "fr" else "English"
+        return True, i18n.t(
+            "settings.translate_cats_done",
+            lang=clean_lang,
+            cats=cats_renamed,
+            txs=txs_updated,
+            target=lang_lbl,
+        )
+    except Exception as e:
+        return False, str(e)

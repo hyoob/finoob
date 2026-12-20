@@ -287,6 +287,60 @@ class TestFamilyMode(unittest.TestCase):
             self.assertFalse(val_sub["all_passed"])
             self.assertTrue(any("Handshake Marker Missing" in i for i in val_sub["issues"]))
 
+    def test_08_translate_default_categories_fr_to_en_and_back(self):
+        import pandas as pd
+        from backend.services import ingestion_service
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = os.path.join(td, "finoob_tr_cats.duckdb")
+            duckdb_schema.init_empty_db(db_p, language="fr")
+            user_context.set_current_context(
+                user_context.UserContext(mode="family_gdrive", user_id="u_tr", db_path=db_p)
+            )
+            # Add a custom category + a transaction tagged with a default French category
+            con = duckdb.connect(db_p)
+            con.execute(
+                "INSERT INTO categories.dim_categories VALUES ('Vacances region', 'Discretionary', [], CURRENT_TIMESTAMP)"
+            )
+            con.close()
+            accounts_service.create_and_link_open_banking_account("Compte", "bank_b", "uid-tr")
+            acc_id = next(iter(accounts_service.get_linked_open_banking_accounts().keys()))
+            tx_df = pd.DataFrame(
+                [
+                    {
+                        "date": pd.Timestamp("2026-11-05"),
+                        "debit": 85.0,
+                        "credit": 0.0,
+                        "description": "Super U",
+                        "balance": 500.0,
+                        "account_id": acc_id,
+                        "account": "Compte",
+                        "category": "Courses & Alimentation",
+                        "label": "Super U",
+                    }
+                ]
+            )
+            ingestion_service.save_multi_account_transactions_workflow(config.get_table_id(), tx_df)
+
+            # Translate FR -> EN
+            ok, msg = settings_service.translate_default_categories("en")
+            self.assertTrue(ok, msg)
+            cats_en = {r["category"] for r in db_client.run_query("SELECT category FROM categories.dim_categories")}
+            self.assertIn("Groceries", cats_en)
+            self.assertNotIn("Courses & Alimentation", cats_en)
+            self.assertIn("Vacances region", cats_en)  # Custom category untouched!
+
+            tx_cats = [r["category"] for r in db_client.run_query("SELECT category FROM bank_transactions.transactions")]
+            self.assertEqual(tx_cats, ["Groceries"])
+            owners_en = [r["owner_name"] for r in db_client.run_query("SELECT owner_name FROM accounts.dim_owners")]
+            self.assertIn("Joint", owners_en)
+
+            # Translate back EN -> FR
+            ok2, msg2 = settings_service.translate_default_categories("fr")
+            self.assertTrue(ok2, msg2)
+            tx_cats_fr = [r["category"] for r in db_client.run_query("SELECT category FROM bank_transactions.transactions")]
+            self.assertEqual(tx_cats_fr, ["Courses & Alimentation"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

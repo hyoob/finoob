@@ -3,6 +3,7 @@ import pandas as pd
 import streamlit as st
 import config
 import ui
+from backend import i18n
 from backend.domain import dashboard_logic
 from backend.services import dashboard_service
 
@@ -25,7 +26,7 @@ if st.query_params.get("code") and not str(st.query_params.get("state") or "").s
     st.query_params.clear()
     st.switch_page("pages/import_sync.py")
 
-st.title("📊 Financial Dashboard & Insights")
+st.title(i18n.t("page.dashboard.title"))
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -67,16 +68,16 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
     d_col1, d_col2 = st.columns([1.2, 2.0])
     with d_col1:
         chosen_cat = st.selectbox(
-            "Select Category to Inspect",
+            i18n.t("dash.drill.select_cat"),
             options=avail_cats,
             index=default_idx,
             key="dash_drilldown_category",
         )
     with d_col2:
         search_term = st.text_input(
-            "Filter transactions by description or label (optional)",
+            i18n.t("dash.drill.search"),
             value="",
-            placeholder="e.g. Supermarket, Netflix, Electricity...",
+            placeholder=i18n.t("dash.drill.placeholder"),
             key="dash_drilldown_search",
         )
 
@@ -474,7 +475,7 @@ if not all_tx_df.empty and "owner" in all_tx_df.columns:
 
 with ctrl_col1:
     period_preset = st.selectbox(
-        "Time Horizon",
+        i18n.t("dash.time_horizon"),
         options=[
             "Last 12 Months",
             "Last Closed Month",
@@ -487,13 +488,14 @@ with ctrl_col1:
             "Custom Month(s)",
             "Custom Year(s)",
         ],
+        format_func=lambda opt: i18n.t(f"dash.preset.{opt}"),
         index=0,
         key="dash_period_preset",
     )
 
 with ctrl_col2:
     selected_months = st.multiselect(
-        "Select Month(s)",
+        i18n.t("dash.select_months"),
         options=available_months,
         default=default_single_month,
         disabled=(period_preset != "Custom Month(s)"),
@@ -502,7 +504,7 @@ with ctrl_col2:
 
 with ctrl_col3:
     selected_years = st.multiselect(
-        "Select Year(s)",
+        i18n.t("dash.select_years"),
         options=available_years,
         default=available_years[:2] if len(available_years) >= 2 else available_years,
         disabled=(period_preset != "Custom Year(s)"),
@@ -511,9 +513,9 @@ with ctrl_col3:
 
 with ctrl_col4:
     selected_owner = st.selectbox(
-        "Account Owner",
+        i18n.t("dash.account_owner"),
         options=owner_choices,
-        format_func=lambda o: "All (Household)" if o == "All" else o,
+        format_func=lambda o: i18n.t("dash.all_household") if o == "All" else o,
         index=0,
         help="Filter cash-flow, spending, and income tabs by bank account owner.",
         key="dash_owner_filter",
@@ -522,9 +524,9 @@ with ctrl_col4:
 with ctrl_col5:
     st.write("")
     exclude_capital = st.toggle(
-        "Exclude Capital & Lending",
+        i18n.t("dash.exclude_capital"),
         value=True,
-        help="When enabled, non-operating capital outflows (`House` purchase/renovation costs, `Loan` disbursements, lump-sum `House Mortgage Overpayment`, and major asset purchases like `Major Asset`) are excluded from regular living expenses and core savings rate.",
+        help=i18n.t("dash.exclude_capital_help"),
         key="dash_exclude_capital",
     )
 
@@ -579,12 +581,12 @@ pulse_metrics = dashboard_logic.calculate_executive_pulse_metrics(
 # --- 6 Analytical Pillar Tabs ---
 tab_pulse, tab_spend, tab_income, tab_split, tab_wealth, tab_future = st.tabs(
     [
-        "🏠 Executive Pulse",
-        "💸 Spending & Categories",
-        "💰 Income & Cash Flow",
-        "👥 Household Split",
-        "🏛️ Net Worth & Balance Sheet",
-        "🔮 Future & Projections",
+        i18n.t("dash.tab.pulse"),
+        i18n.t("dash.tab.spend"),
+        i18n.t("dash.tab.income"),
+        i18n.t("dash.tab.split"),
+        i18n.t("dash.tab.wealth"),
+        i18n.t("dash.tab.future"),
     ]
 )
 
@@ -598,16 +600,16 @@ with tab_pulse:
     st.divider()
     p_col1, p_col2 = st.columns([1.15, 1.0])
     with p_col1:
-        st.subheader("📈 Net Worth Evolution")
+        st.subheader(i18n.t("dash.sec.nw_evolution"))
         ui.render_net_worth_chart(filtered_nw_df)
     with p_col2:
-        st.subheader("⚖️ Income vs. Spend & Net Profit")
+        st.subheader(i18n.t("dash.sec.inc_vs_spend"))
         ui.render_income_vs_spend_chart(filtered_df)
 
     st.divider()
     rec_col1, rec_col2 = st.columns([1.1, 1.0])
     with rec_col1:
-        st.subheader(f"🔥 Top Spend Categories ({len(shown_months)} mo selected)")
+        st.subheader(i18n.t("dash.sec.top_cats", n=len(shown_months)))
         top_cats_pulse = dashboard_logic.build_category_ranking_df(
             tx_df=tx_df,
             full_tx_df=tx_df,
@@ -632,7 +634,7 @@ with tab_pulse:
                 },
             )
     with rec_col2:
-        st.subheader("🧾 Largest Recent Expenses (Last 60 Days)")
+        st.subheader(i18n.t("dash.sec.recent_exp"))
         if not tx_df.empty:
             max_dt = tx_df["date"].max()
             cutoff_60d = max_dt - pd.Timedelta(days=60) if pd.notna(max_dt) else pd.Timestamp.now() - pd.Timedelta(days=60)
@@ -665,8 +667,8 @@ with tab_pulse:
         else "Gross Spend (including Capital & Lending outflows)"
     )
     st.subheader(
-        "📅 Monthly Financial Performance & Net Worth",
-        help=f"Displaying {mode_label}. Internal self-transfers (`Transfer from/to self`) and `Reimbursement` rows are always excluded.",
+        i18n.t("dash.sec.monthly_perf"),
+        help=f"Displaying {mode_label}. Internal self-transfers and Reimbursement rows are always excluded.",
     )
     ui.render_monthly_stats_table(filtered_df)
 
@@ -725,46 +727,46 @@ with tab_spend:
         giv_s = float(bucket_df.get("Giving", pd.Series([0.0])).sum())
 
         b_col1.metric(
-            f"Total Spend ({m_cnt} mo)",
+            i18n.t("dash.kpi.total_spend", n=m_cnt),
             f"€{round(tot_s):,.0f}",
             delta=f"€{round(tot_s / m_cnt):,.0f}/mo avg",
             delta_color="off",
         )
         b_col2.metric(
-            "🏠 Fixed & Essential",
+            i18n.t("dash.kpi.fixed"),
             f"€{round(fix_s / m_cnt):,.0f}/mo",
-            delta=f"{(fix_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}% of spend",
+            delta=f"{(fix_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}%",
             delta_color="off",
         )
         b_col3.metric(
-            "🍽️ Discretionary & Lifestyle",
+            i18n.t("dash.kpi.discretionary"),
             f"€{round(disc_s / m_cnt):,.0f}/mo",
-            delta=f"{(disc_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}% of spend",
+            delta=f"{(disc_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}%",
             delta_color="off",
         )
         b_col4.metric(
-            "🤝 Giving (Donations / Church)",
+            i18n.t("dash.kpi.giving") if config.is_family_mode() else "🤝 Giving (Donations / Church)",
             f"€{round(giv_s / m_cnt):,.0f}/mo",
-            delta=f"{(giv_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}% of spend",
+            delta=f"{(giv_s / tot_s * 100.0 if tot_s > 0 else 0.0):.1f}%",
             delta_color="off",
         )
 
-    st.subheader("📊 Monthly Spend by Bucket & 6M Rolling Average")
+    st.subheader(i18n.t("dash.sec.spend_bucket"))
     ui.render_monthly_spend_bucket_chart(bucket_df, exclude_capital_lending=exclude_capital)
 
     st.divider()
-    st.subheader("🏆 Category Ranking & Trailing 12M Benchmark")
+    st.subheader(i18n.t("dash.sec.cat_ranking"))
     ui.render_category_ranking_chart_and_table(cat_rank_df)
 
     st.divider()
-    st.subheader("🌡️ Category × Period Spend Matrix (Heatmap)")
+    st.subheader(i18n.t("dash.sec.heatmap"))
     heatmap_df, heat_gran = dashboard_logic.build_category_heatmap_df(
         tx_df, shown_months=shown_months, exclude_capital_lending=exclude_capital
     )
     ui.render_category_heatmap(heatmap_df, granularity=heat_gran)
 
     st.divider()
-    st.subheader("🔍 Subcategory (`label`) & Merchant Drill-Down")
+    st.subheader(i18n.t("dash.sec.drilldown"))
     avail_cats = cat_rank_df["category"].tolist() if not cat_rank_df.empty else []
     _render_category_drilldown_fragment(tx_df, avail_cats, shown_months)
 
@@ -783,13 +785,13 @@ with tab_income:
         yearly_rows, tx_df=tx_df, exclude_capital_lending=exclude_capital, owner_filter=selected_owner
     )
 
-    st.subheader("⚖️ Monthly Income vs. Spend & Net Cash Flow")
+    st.subheader(i18n.t("dash.sec.income_monthly"))
     ui.render_income_vs_spend_chart(filtered_df)
 
     st.divider()
     ic_col1, ic_col2 = st.columns([1.05, 1.0])
     with ic_col1:
-        st.subheader("💵 Income Sources Breakdown")
+        st.subheader(i18n.t("dash.sec.income_sources"))
         if not inc_sources_df.empty:
             st.dataframe(
                 inc_sources_df,
@@ -804,7 +806,7 @@ with tab_income:
                 },
             )
     with ic_col2:
-        st.subheader("🪣 Cash Flow Allocation Waterfall")
+        st.subheader(i18n.t("dash.sec.cash_alloc"))
         if not alloc_df.empty:
             st.dataframe(
                 alloc_df[["step", "type", "amount", "share_of_income_pct"]],
@@ -825,8 +827,8 @@ with tab_income:
 
     st.divider()
     st.subheader(
-        "📆 Annual Financial Scorecard (2013 – Present)",
-        help="Separates Core Operating Spend from one-off Capital & Lending outflows (`House`, `Loan`) to show true annual operating savings rates.",
+        i18n.t("dash.sec.annual_scorecard"),
+        help=i18n.t("dash.exclude_capital_help"),
     )
     ui.render_yearly_scorecard_table(yearly_df)
 
@@ -915,7 +917,7 @@ with tab_wealth:
             )
 
     st.divider()
-    st.subheader("🌉 Net Worth Growth Attribution (Period-over-Period Bridge)")
+    st.subheader(i18n.t("dash.sec.wealth_bridge"))
     _render_wealth_bridge_fragment(nw_sources_df, shown_months)
 
 
@@ -1079,7 +1081,7 @@ with tab_future:
         st.divider()
 
     st.subheader(
-        "🔮 Interactive 1–15 Year Net Worth Trajectory Simulator",
+        i18n.t("dash.sec.proj_sim"),
         help=(
             "Projects your future net worth from your current balances and customizable monthly savings assumptions."
             if config.is_family_mode()

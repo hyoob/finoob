@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 import config
 import ui
+from backend import i18n
 from backend.domain import account_logic, categorization_logic, reimbursement_logic, transaction_logic
 from backend.infrastructure import enable_banking_client, queries
 from backend.services import (
@@ -36,7 +37,7 @@ ui.init_page("Import")
 categories, category_options, account_map, table_id = app_service.load_global_context()
 
 hdr_col1, hdr_col2, hdr_col3 = st.columns([2.1, 1.05, 1.05])
-hdr_col1.header("📥 Import New Transactions")
+hdr_col1.header(i18n.t("imp.header"))
 if config.ENV == "dev":
     hdr_col2.write("")
     if hdr_col2.button(
@@ -1603,9 +1604,9 @@ if enable_banking_client.is_configured():
 # === TOP-LEVEL WORKFLOW TABS ===
 if enable_banking_client.is_configured():
     tab_sync, tab_csv, tab_conn = st.tabs([
-        "🔄 Open Banking Sync (All Accounts)",
-        "📄 Manual CSV / Excel Upload",
-        "🔗 Manage Connections",
+        i18n.t("imp.tab.sync"),
+        i18n.t("imp.tab.csv"),
+        i18n.t("imp.tab.conn"),
     ])
 else:
     tab_sync = None
@@ -1621,14 +1622,11 @@ if tab_sync is not None:
         linked_accounts = accounts_service.get_linked_open_banking_accounts()
 
         if not linked_accounts:
-            st.info(
-                "ℹ️ No active accounts are linked to Open Banking yet. "
-                "Switch to the **🔗 Manage Connections** tab to authorize and map your bank accounts."
-            )
+            st.info(i18n.t("imp.no_linked"))
         else:
             col_sel, col_btn = st.columns([3, 1])
             selected_acc_ids = col_sel.multiselect(
-                "Accounts to sync:",
+                i18n.t("imp.accounts_to_sync"),
                 options=list(linked_accounts.keys()),
                 default=list(linked_accounts.keys()),
                 format_func=lambda k: linked_accounts[k].get("account_name", k),
@@ -2159,7 +2157,7 @@ with tab_csv:
 if tab_conn is not None:
     with tab_conn:
         st.subheader(
-            "🔗 Manage Open Banking Connections",
+            i18n.t("imp.conn_subheader"),
             help="Authorize a 180-day Open Banking session with any supported EU bank and map its accounts to your Finoob accounts.",
         )
 
