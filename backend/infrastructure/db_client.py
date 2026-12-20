@@ -491,7 +491,7 @@ def run_queries_batch(query_map: dict[str, str]) -> dict[str, list[dict]]:
 
 def _refresh_mortgage_and_net_worth_in_con(con: duckdb.DuckDBPyConnection):
     """Recomputes `liabilities.mortgage_schedule` and `reporting.table_net_worth` inside an open connection."""
-    from scripts.migrate_bq_to_duckdb import compute_mortgage_schedule_df
+    from backend.infrastructure.duckdb_schema import compute_mortgage_schedule_df
 
     sched_df = compute_mortgage_schedule_df(con)
     con.register("_tmp_mortgage_sched_df", sched_df)
