@@ -187,7 +187,7 @@ def get_linked_open_banking_accounts():
 
 def link_enable_banking_account(acc_id, account_uid, valid_until=None, iban=None):
     """
-    Saves the Enable Banking account_uid, valid_until, and iban directly to finoob.accounts.dim_accounts.
+    Saves the Enable Banking account_uid, valid_until, and iban directly to accounts.dim_accounts.
     """
     ok = db_client.update_account_open_banking_link(
         config.ACCOUNTS_TABLE_ID,
@@ -199,6 +199,65 @@ def link_enable_banking_account(acc_id, account_uid, valid_until=None, iban=None
     if ok:
         st.cache_data.clear()
     return ok
+
+
+def create_and_link_open_banking_account(
+    account_name: str,
+    bank_name: str,
+    account_uid: str,
+    valid_until=None,
+    iban=None,
+    owner: str | None = None,
+    account_type: str = "Cash",
+) -> tuple[bool, str]:
+    """
+    Creates a brand-new row in `accounts.dim_accounts` and links its Enable Banking
+    UID/IBAN/expiry in a single step — ideal for first-time family onboarding.
+    """
+    import re
+
+    clean_name = str(account_name or "Bank Account").strip()
+    clean_bank = str(bank_name or "Bank").strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", f"{clean_bank}_{clean_name}".lower()).strip("_")[:36] or "bank_account"
+
+    existing_df = get_dim_accounts_df(config.ACCOUNTS_TABLE_ID).copy()
+    existing_ids = set(existing_df["account_id"].astype(str).tolist()) if not existing_df.empty else set()
+    acc_id = slug
+    suffix = 2
+    while acc_id in existing_ids:
+        acc_id = f"{slug}_{suffix}"
+        suffix += 1
+
+    owner_opts = get_owner_options(config.OWNERS_TABLE_ID)
+    chosen_owner = owner if (owner and owner in owner_opts) else (owner_opts[0] if owner_opts else "Joint")
+
+    new_row = pd.DataFrame(
+        [
+            {
+                "account_id": acc_id,
+                "account_name": clean_name,
+                "bank": clean_bank,
+                "account_type": account_type,
+                "owner": chosen_owner,
+                "active": True,
+                "enable_banking_iban": iban or "",
+                "enable_banking_uid": account_uid or "",
+                "enable_banking_valid_until": valid_until,
+            }
+        ]
+    )
+    combined = pd.concat([existing_df, new_row], ignore_index=True) if not existing_df.empty else new_row
+    ok_save, msg_save = db_client.save_dim_accounts_table(config.ACCOUNTS_TABLE_ID, combined)
+    if not ok_save:
+        return False, msg_save
+
+    ok_link = link_enable_banking_account(acc_id, account_uid, valid_until=valid_until, iban=iban)
+    if not ok_link:
+        return False, "Account created, but failed to persist Open Banking link."
+
+    db_client.update_net_worth_table()
+    st.cache_data.clear()
+    return True, f"Created & linked **{clean_name}** (`{acc_id}`)!"
 
 
 def run_accounts_health_audit(table_id, show_archived=False):

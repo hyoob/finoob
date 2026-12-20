@@ -22,6 +22,53 @@ ASPSP_REGISTRY = {
     "bank_b": {"name": "bank_b de region", "country": "FR"},
 }
 
+EU_COUNTRY_OPTIONS = [
+    ("FR", "🇫🇷 France"),
+    ("IE", "🇮🇪 Ireland"),
+    ("BE", "🇧🇪 Belgium"),
+    ("DE", "🇩🇪 Germany"),
+    ("ES", "🇪🇸 Spain"),
+    ("IT", "🇮🇹 Italy"),
+    ("NL", "🇳🇱 Netherlands"),
+    ("PT", "🇵🇹 Portugal"),
+    ("LU", "🇱🇺 Luxembourg"),
+    ("AT", "🇦🇹 Austria"),
+    ("FI", "🇫🇮 Finland"),
+    ("GB", "🇬🇧 United Kingdom"),
+]
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def list_aspsps(country_code: str = "FR", psu_type: str = "personal") -> list[dict]:
+    """
+    Fetches all available Open Banking institutions (ASPSPs) for a given ISO country code
+    from Enable Banking (`GET /aspsps?country=XX&psu_type=personal`), cached for 24h.
+    Returns sorted list of dicts with {'name', 'country', 'bic', 'logo'}.
+    """
+    cc = str(country_code or "FR").strip().upper()
+    resp = _api_request("GET", "/aspsps", params={"country": cc, "psu_type": psu_type})
+    raw_list = resp.get("aspsps") or []
+    seen = set()
+    cleaned = []
+    for item in raw_list:
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        key = (name.lower(), cc)
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(
+            {
+                "name": name,
+                "country": str(item.get("country") or cc).upper(),
+                "bic": str(item.get("bic") or "").strip(),
+                "logo": str(item.get("logo") or "").strip(),
+            }
+        )
+    cleaned.sort(key=lambda x: x["name"].lower())
+    return cleaned
+
 
 def _load_private_key_bytes():
     """
@@ -133,14 +180,18 @@ def get_redirect_url():
     return str(eb.get("redirect_url", "https://localhost:8501/")).strip()
 
 
-def start_authorization(bank_key, valid_days=179):
+def start_authorization(bank_key=None, valid_days=179, aspsp_name=None, country_code=None):
     """
-    Initiates an AIS authorization flow for a bank ('bank_a', 'bank_c', 'bank_b').
+    Initiates an AIS authorization flow for either a legacy registry key ('bank_a', 'bank_c', 'bank_b')
+    or any dynamic EU institution specified by (`aspsp_name`, `country_code`).
     Returns dict with {'url': ..., 'authorization_id': ...}.
     """
-    aspsp = ASPSP_REGISTRY.get(bank_key)
-    if not aspsp:
-        raise ValueError(f"Bank '{bank_key}' is not supported by Enable Banking integration.")
+    if aspsp_name and country_code:
+        aspsp = {"name": str(aspsp_name).strip(), "country": str(country_code).strip().upper()}
+    else:
+        aspsp = ASPSP_REGISTRY.get(bank_key)
+        if not aspsp:
+            raise ValueError(f"Bank '{bank_key}' is not supported by Enable Banking integration.")
 
     redirect_url = get_redirect_url()
     valid_until = (datetime.now(timezone.utc) + timedelta(days=valid_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -152,7 +203,7 @@ def start_authorization(bank_key, valid_days=179):
             "transactions": True,
         },
         "aspsp": aspsp,
-        "state": str(uuid.uuid4()),
+        "state": f"eb:{uuid.uuid4()}",
         "redirect_url": redirect_url,
         "psu_type": "personal",
     }
