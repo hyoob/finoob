@@ -48,6 +48,9 @@ else:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
+BRANDING_DIR = os.path.join(BASE_DIR, "assets", "branding")
+APP_ICON_PATH = os.path.join(BRANDING_DIR, "finoob-icon.png")
+APP_LOGO_PATH = os.path.join(BRANDING_DIR, "finoob-logo-badge.png")
 DUCKDB_PROD_PATH = os.path.join(DATA_DIR, "finoob.duckdb")
 DUCKDB_DEV_PATH = os.path.join(DATA_DIR, "finoob_dev.duckdb")
 CLOUD_SYNC_STATUS_PATH = os.path.join(DATA_DIR, "cloud_sync_status.json")

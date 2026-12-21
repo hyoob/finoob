@@ -1,3 +1,7 @@
+import base64
+from functools import lru_cache
+import html
+import os
 import streamlit as st
 import config
 from datetime import datetime
@@ -63,14 +67,77 @@ def display_status_message():
         # Clear the message so it doesn't show up again on the next action
         st.session_state.status_message = None
 
+@lru_cache(maxsize=4)
+def _load_image_data_uri(path: str) -> str:
+    """Returns a cached base64 PNG data URI for crisp inline brand rendering."""
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def get_page_icon() -> str | None:
+    """Returns the Finoob favicon path if present."""
+    return config.APP_ICON_PATH if os.path.exists(config.APP_ICON_PATH) else None
+
+
+def render_sidebar_logo() -> None:
+    """Renders the Finoob horizontal logo in the sidebar header and icon when collapsed."""
+    if os.path.exists(config.APP_LOGO_PATH) and os.path.exists(config.APP_ICON_PATH):
+        try:
+            st.logo(config.APP_LOGO_PATH, icon_image=config.APP_ICON_PATH, size="large")
+        except TypeError:
+            st.logo(config.APP_LOGO_PATH, icon_image=config.APP_ICON_PATH)
+    elif os.path.exists(config.APP_ICON_PATH):
+        try:
+            st.logo(config.APP_ICON_PATH, size="medium")
+        except TypeError:
+            st.logo(config.APP_ICON_PATH)
+
+
+def render_brand_header(
+    title: str = "Finoob",
+    badge_text: str | None = None,
+    badge_bg: str | None = None,
+    badge_fg: str | None = None,
+) -> None:
+    """Renders the Finoob rounded brand icon inline next to the page heading (works in light & dark mode)."""
+    icon_uri = _load_image_data_uri(config.APP_ICON_PATH)
+    safe_title = html.escape(str(title))
+    icon_html = (
+        f'<img src="{icon_uri}" alt="Finoob" '
+        f'style="width:38px;height:38px;border-radius:9px;flex-shrink:0;box-shadow:0 1px 4px rgba(0,0,0,0.18);" />'
+        if icon_uri
+        else ""
+    )
+    badge_html = ""
+    if badge_text:
+        bg = badge_bg or "rgba(22, 184, 130, 0.16)"
+        fg = badge_fg or "#16B882"
+        badge_html = (
+            f'<span style="font-size:0.78rem;font-weight:600;padding:3px 10px;'
+            f'border-radius:999px;background:{bg};color:{fg};'
+            f'border:1px solid {fg}44;letter-spacing:0.02em;">{html.escape(badge_text)}</span>'
+        )
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:12px;margin:0 0 0.6rem 0;">'
+        f'{icon_html}'
+        f'<span style="font-size:2.1rem;font-weight:700;line-height:1.15;letter-spacing:-0.02em;">{safe_title}</span>'
+        f'{badge_html}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def display_title(env):
-    """Displays the app title with color coding based on environment (clean in family mode)."""
+    """Displays the branded Finoob header with subtle environment badge in personal mode."""
     if config.is_family_mode():
-        st.markdown("# 🚀 Finoob")
+        render_brand_header("Finoob")
     elif env == "dev":
-        st.markdown("# 🚀 Finoob :green[Development]")
+        render_brand_header("Finoob", badge_text="Development", badge_bg="rgba(22, 184, 130, 0.15)", badge_fg="#16B882")
     else:
-        st.markdown("# 🚀 Finoob :red[Production]")
+        render_brand_header("Finoob", badge_text="Production", badge_bg="rgba(239, 68, 68, 0.14)", badge_fg="#EF4444")
 
 def get_categorization_editor_config(category_options):
     """Returns the column configuration for the categorization editor."""
@@ -198,7 +265,8 @@ def init_page(page_title_suffix=None):
     if page_title_suffix:
         browser_title += f" - {page_title_suffix}"
 
-    st.set_page_config(layout="wide", page_title=browser_title)
+    st.set_page_config(layout="wide", page_title=browser_title, page_icon=get_page_icon())
+    render_sidebar_logo()
 
     # 1. Sync environment from session state
     current_env = config.sync_environment()

@@ -502,7 +502,9 @@ def _bind_session_runtime(sess: FamilySession) -> None:
 
 
 def _render_login_screen(error_msg: str | None = None) -> None:
-    st.set_page_config(layout="centered", page_title="Finoob")
+    import ui
+
+    st.set_page_config(layout="centered", page_title="Finoob", page_icon=ui.get_page_icon())
     lang_col1, lang_col2 = st.columns([4, 1.3])
     with lang_col2:
         chosen = st.radio(
@@ -516,7 +518,7 @@ def _render_login_screen(error_msg: str | None = None) -> None:
         )
         i18n.set_language(chosen)
 
-    st.markdown(f"# 🚀 {i18n.t('auth.title')}")
+    ui.render_brand_header(i18n.t("auth.title"))
     st.markdown(i18n.t("auth.subtitle"))
     st.info(i18n.t("auth.privacy_note"))
 
@@ -569,9 +571,11 @@ def render_conflict_banner_if_needed() -> None:
 
 
 def _render_first_time_setup(sess: FamilySession) -> None:
-    st.set_page_config(layout="centered", page_title="Finoob")
+    import ui
+
+    st.set_page_config(layout="centered", page_title="Finoob", page_icon=ui.get_page_icon())
     flush_pending_cookie()
-    st.markdown(f"# 👋 {i18n.t('auth.first_time_title')}")
+    ui.render_brand_header(i18n.t("auth.first_time_title"))
     st.caption(f"👤 {sess.display_name or sess.email}")
     st.markdown(i18n.t("auth.first_time_desc"))
 
