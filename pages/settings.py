@@ -133,5 +133,11 @@ if db_path and os.path.exists(db_path):
             mime="application/octet-stream",
             use_container_width=False,
         )
+        from backend.infrastructure import db_migrations
+        _sch = db_migrations.get_db_schema_info(db_path)
+        st.caption(
+            f"Database schema: `v{_sch['schema_version']}`"
+            + (f" · views `{_sch['views_checksum'][:8]}`" if _sch.get("views_checksum") else "")
+        )
     except Exception as e:
         st.error(f"Could not prepare backup snapshot: {e}")

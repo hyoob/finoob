@@ -367,25 +367,23 @@ def create_base_tables(con: duckdb.DuckDBPyConnection) -> None:
     )
 
 
-def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
+def get_canonical_view_statements() -> list[tuple[str, str]]:
     """
-    Creates SQL compatibility macros, mortgage schedule table, and all 7 analytical
-    views with full empty-database and property-without-mortgage safety.
+    Single source of truth for all SQL compatibility macros and analytical views.
+    Any change to any SQL statement here automatically changes the views checksum
+    tracked by `db_migrations`, causing existing databases (personal & family) to
+    re-apply `CREATE OR REPLACE VIEW` on next open/login.
     """
-    con.execute(
-        """
+    macros_sql = """
         CREATE OR REPLACE MACRO SAFE_DIVIDE(a, b) AS
             CASE WHEN b = 0 OR b IS NULL THEN NULL ELSE CAST(a AS DOUBLE) / CAST(b AS DOUBLE) END;
         CREATE OR REPLACE MACRO FORMAT_DATE(fmt, dt) AS
             strftime(CAST(dt AS DATE), fmt);
         CREATE OR REPLACE MACRO PARSE_DATE(fmt, s) AS
             CAST(strptime(s, fmt) AS DATE);
-        """
-    )
+    """
 
-    # 1. assets.view_loan_receivables (empty-safe)
-    con.execute(
-        """
+    loan_receivables_sql = """
         CREATE OR REPLACE VIEW assets.view_loan_receivables AS
         WITH months AS (
             SELECT LAST_DAY(CAST(month AS DATE)) AS report_month
@@ -435,12 +433,9 @@ def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
             SUM(monthly_net_change) OVER (PARTITION BY loan_id ORDER BY report_month) AS remaining_asset_value
         FROM running_balance
         ORDER BY report_month DESC, loan_id;
-        """
-    )
+    """
 
-    # 2. assets.view_pension_monthly
-    con.execute(
-        """
+    pension_monthly_sql = """
         CREATE OR REPLACE VIEW assets.view_pension_monthly AS
         WITH raw_data AS (
             SELECT
@@ -475,277 +470,14 @@ def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
         FROM calculated_steps
         GROUP BY 1, 2
         ORDER BY month DESC;
-        """
-    )
+    """
 
-    # 3. liabilities.mortgage_schedule & view
-    sched_df = compute_mortgage_schedule_df(con)
-    con.register("_tmp_mortgage_sched_df", sched_df)
-    con.execute(
-        """
-        CREATE OR REPLACE TABLE liabilities.mortgage_schedule AS
-        SELECT
-            CAST(account AS VARCHAR) AS account,
-            CAST(month AS DATE) AS month,
-            CAST(balance AS DOUBLE) AS balance,
-            CAST(monthly_total_paid AS DOUBLE) AS monthly_total_paid,
-            CAST(monthly_principal AS DOUBLE) AS monthly_principal,
-            CAST(monthly_interest AS DOUBLE) AS monthly_interest,
-            CAST(cumulative_principal AS DOUBLE) AS cumulative_principal,
-            CAST(cumulative_interest AS DOUBLE) AS cumulative_interest,
-            CAST(status AS VARCHAR) AS status
-        FROM _tmp_mortgage_sched_df
-        ORDER BY month ASC;
-        """
-    )
-    con.unregister("_tmp_mortgage_sched_df")
-
-    con.execute(
-        """
+    mortgage_view_sql = """
         CREATE OR REPLACE VIEW liabilities.view_mortgage_full_schedule AS
         SELECT * FROM liabilities.mortgage_schedule ORDER BY month ASC;
-        """
-    )
+    """
 
-    # 4. reporting.view_net_worth (empty-DB & property-without-mortgage safe)
-    con.execute(
-        """
-        CREATE OR REPLACE VIEW reporting.view_net_worth AS
-        WITH
-        dates_config AS (
-            SELECT
-                (SELECT CAST(drawdown_date AS DATE) FROM liabilities.dim_mortgage_terms LIMIT 1) AS mortgage_drawdown,
-                (SELECT MIN(CAST(valuation_date AS DATE)) FROM assets.dim_property_assets) AS first_property_date,
-                (SELECT MIN(CAST(start_date AS DATE)) FROM assets.dim_loans) AS loan_funding
-        ),
-        loan_source AS (
-            SELECT l.loan_id AS account, l.report_month AS month, l.remaining_asset_value AS balance
-            FROM assets.view_loan_receivables l
-        ),
-        mortgage_schedule AS (
-            SELECT account, month, balance FROM liabilities.view_mortgage_full_schedule
-        ),
-        property_source AS (
-            SELECT property_name AS account, CAST(valuation_date AS DATE) AS month, valuation_amount AS balance
-            FROM assets.dim_property_assets
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY property_name, LAST_DAY(CAST(valuation_date AS DATE))
-                ORDER BY CAST(valuation_date AS DATE) DESC
-            ) = 1
-        ),
-        pension_source AS (
-            SELECT account, month, balance
-            FROM assets.view_pension_monthly
-        ),
-        earliest_date AS (
-            SELECT COALESCE(
-                LEAST(
-                    (SELECT MIN(CAST(date AS DATE)) FROM bank_transactions.transactions),
-                    (SELECT MIN(CAST(valuation_date AS DATE)) FROM assets.dim_property_assets),
-                    (SELECT MIN(CAST(start_date AS DATE)) FROM assets.dim_loans),
-                    (SELECT MIN(CAST(Effective_Date AS DATE)) FROM assets.raw_pension_gsheet)
-                ),
-                CURRENT_DATE
-            ) AS min_dt
-        ),
-        all_accounts_and_months AS (
-            SELECT account, LAST_DAY(CAST(month AS DATE)) AS month
-            FROM (
-                SELECT DISTINCT t.account_id AS account
-                FROM bank_transactions.transactions t
-                INNER JOIN accounts.dim_accounts da ON t.account_id = da.account_id
-                UNION
-                SELECT 'Stocks'
-                UNION
-                SELECT 'Pension'
-                UNION
-                SELECT DISTINCT account FROM loan_source
-                UNION
-                SELECT DISTINCT account FROM mortgage_schedule
-                UNION
-                SELECT DISTINCT account FROM property_source
-            )
-            CROSS JOIN UNNEST(
-                generate_series(
-                    (SELECT min_dt FROM earliest_date),
-                    CURRENT_DATE,
-                    INTERVAL 1 MONTH
-                )
-            ) AS m(month)
-        ),
-        monthly_balance AS (
-            SELECT
-                aam.account,
-                aam.month,
-                CASE
-                    WHEN aam.account = 'Stocks' THEN
-                        LAST_VALUE(s.Total_Vested_after_tax IGNORE NULLS) OVER (
-                            PARTITION BY aam.account
-                            ORDER BY aam.month, s.Date ASC NULLS FIRST, s.Total_Vested_GSUs ASC NULLS FIRST
-                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                        )
-                    WHEN aam.account IN (SELECT property_name FROM assets.dim_property_assets) THEN
-                        IF(
-                            aam.month >= LAST_DAY(COALESCE(cfg.mortgage_drawdown, cfg.first_property_date)),
-                            COALESCE(
-                                LAST_VALUE(p.balance IGNORE NULLS) OVER (
-                                    PARTITION BY aam.account
-                                    ORDER BY aam.month
-                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                                ),
-                                (SELECT valuation_amount FROM assets.dim_property_assets ORDER BY valuation_date ASC LIMIT 1)
-                            ),
-                            NULL
-                        )
-                    WHEN aam.account IN (SELECT mortgage_name FROM liabilities.dim_mortgage_terms) THEN
-                        IF(
-                            aam.month >= LAST_DAY(cfg.mortgage_drawdown),
-                            COALESCE(
-                                LAST_VALUE(m_sched.balance IGNORE NULLS) OVER (
-                                    PARTITION BY aam.account
-                                    ORDER BY aam.month
-                                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                                ),
-                                (SELECT start_balance * -1 FROM liabilities.dim_mortgage_terms LIMIT 1)
-                            ),
-                            NULL
-                        )
-                    WHEN aam.account IN (SELECT loan_id FROM assets.dim_loans) THEN
-                        IF(aam.month >= LAST_DAY(cfg.loan_funding), l.balance, NULL)
-                    WHEN aam.account = 'Pension' THEN
-                        LAST_VALUE(pen.balance IGNORE NULLS) OVER (
-                            PARTITION BY aam.account
-                            ORDER BY aam.month
-                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                        )
-                    ELSE
-                        LAST_VALUE(t.balance IGNORE NULLS) OVER (
-                            PARTITION BY aam.account
-                            ORDER BY aam.month, t.transaction_number
-                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                        )
-                END AS closing_balance
-            FROM all_accounts_and_months AS aam
-            CROSS JOIN dates_config cfg
-            LEFT JOIN bank_transactions.transactions AS t
-                ON aam.account = t.account_id
-                AND LAST_DAY(CAST(t.date AS DATE)) = aam.month
-                AND COALESCE(t.transaction_type, '') != 'Info'
-            LEFT JOIN assets.stocks AS s
-                ON aam.month = LAST_DAY(CAST(s.Date AS DATE))
-            LEFT JOIN property_source p
-                ON aam.account = p.account
-                AND LAST_DAY(p.month) = aam.month
-            LEFT JOIN mortgage_schedule m_sched
-                ON aam.account = m_sched.account
-                AND m_sched.month = aam.month
-            LEFT JOIN loan_source l
-                ON aam.account = l.account
-                AND l.month = aam.month
-            LEFT JOIN pension_source pen
-                ON aam.account = pen.account
-                AND aam.month = pen.month
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY aam.account, aam.month
-                ORDER BY t.date DESC NULLS LAST, t.transaction_number DESC NULLS LAST, s.Date DESC NULLS LAST, s.Total_Vested_GSUs DESC NULLS LAST
-            ) = 1
-        ),
-        calculated_totals AS (
-            SELECT
-                *,
-                SUM(COALESCE(closing_balance, 0)) OVER (PARTITION BY month) AS EOM_total_balance
-            FROM monthly_balance
-        ),
-        year_end_lookup AS (
-            SELECT DISTINCT
-                account,
-                EXTRACT(YEAR FROM month) AS data_year,
-                LAST_VALUE(closing_balance IGNORE NULLS) OVER (
-                    PARTITION BY account, EXTRACT(YEAR FROM month)
-                    ORDER BY month
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                ) AS december_account_balance,
-                LAST_VALUE(EOM_total_balance IGNORE NULLS) OVER (
-                    PARTITION BY EXTRACT(YEAR FROM month)
-                    ORDER BY month
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                ) AS december_total_balance
-            FROM calculated_totals
-        )
-        SELECT
-            COALESCE(da.account_name, t.account) AS wealth_source,
-            CASE
-                WHEN t.account = 'Stocks' THEN 'Equity'
-                WHEN t.account = 'Pension' THEN 'Retirement'
-                WHEN t.account IN (SELECT mortgage_name FROM liabilities.dim_mortgage_terms) THEN 'Debt'
-                WHEN t.account IN (SELECT loan_id FROM assets.dim_loans) THEN 'Receivables'
-                WHEN t.account IN (SELECT property_name FROM assets.dim_property_assets) THEN 'Real Estate'
-                WHEN da.account_id IS NOT NULL THEN COALESCE(da.account_type, 'Cash')
-                ELSE 'Cash'
-            END AS wealth_category,
-            FORMAT_DATE('%Y', t.month) AS year,
-            FORMAT_DATE('%Y-%m', t.month) AS month_string,
-            t.month,
-            t.closing_balance,
-            t.EOM_total_balance,
-            LAST_VALUE(t.closing_balance IGNORE NULLS) OVER (
-                PARTITION BY t.account, EXTRACT(YEAR FROM t.month)
-                ORDER BY t.month
-                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-            ) AS EOY_account_balance,
-            LAST_VALUE(t.EOM_total_balance IGNORE NULLS) OVER (
-                PARTITION BY EXTRACT(YEAR FROM t.month)
-                ORDER BY t.month
-                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-            ) AS EOY_total_balance,
-            LAG(t.closing_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month) AS previous_month_account_balance,
-            LAG(t.EOM_total_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month) AS previous_month_total_balance,
-            t.closing_balance - LAG(t.closing_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month) AS MoM_account_balance,
-            SAFE_DIVIDE(t.closing_balance, LAG(t.closing_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month)) - 1 AS MoM_account_balance_percent,
-            t.EOM_total_balance - LAG(t.EOM_total_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month) AS MoM_total_balance,
-            SAFE_DIVIDE(t.EOM_total_balance, LAG(t.EOM_total_balance, 1) OVER (PARTITION BY t.account ORDER BY t.month)) - 1 AS MoM_total_balance_percent,
-            LAST_VALUE(t.closing_balance IGNORE NULLS) OVER (
-                PARTITION BY t.account, EXTRACT(YEAR FROM t.month)
-                ORDER BY t.month
-                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-            ) - y.december_account_balance AS YoY_account_balance,
-            SAFE_DIVIDE(
-                LAST_VALUE(t.closing_balance IGNORE NULLS) OVER (
-                    PARTITION BY t.account, EXTRACT(YEAR FROM t.month)
-                    ORDER BY t.month
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                ),
-                y.december_account_balance
-            ) - 1 AS YoY_account_balance_percent,
-            LAST_VALUE(t.EOM_total_balance IGNORE NULLS) OVER (
-                PARTITION BY EXTRACT(YEAR FROM t.month)
-                ORDER BY t.month
-                ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-            ) - y.december_total_balance AS YoY_total_balance,
-            SAFE_DIVIDE(
-                LAST_VALUE(t.EOM_total_balance IGNORE NULLS) OVER (
-                    PARTITION BY EXTRACT(YEAR FROM t.month)
-                    ORDER BY t.month
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-                ),
-                y.december_total_balance
-            ) - 1 AS YoY_total_balance_percent
-        FROM calculated_totals t
-        LEFT JOIN accounts.dim_accounts da
-            ON t.account = da.account_id
-        LEFT JOIN year_end_lookup y
-            ON t.account = y.account
-            AND (EXTRACT(YEAR FROM t.month) - 1) = y.data_year
-        WHERE t.closing_balance IS NOT NULL
-        ORDER BY t.month DESC, wealth_category ASC;
-        """
-    )
-
-    con.execute("CREATE OR REPLACE TABLE reporting.table_net_worth AS SELECT * FROM reporting.view_net_worth;")
-
-    # 5. reporting.view_monthly_finance
-    con.execute(
-        f"""
+    monthly_finance_sql = f"""
         CREATE OR REPLACE VIEW reporting.view_monthly_finance AS
         WITH
         net_worth_monthly AS (
@@ -790,12 +522,9 @@ def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
             ) AS MoM_total_balance_percent
         FROM joined_data
         ORDER BY report_date DESC;
-        """
-    )
+    """
 
-    # 6. reporting.view_yearly_finance
-    con.execute(
-        f"""
+    yearly_finance_sql = f"""
         CREATE OR REPLACE VIEW reporting.view_yearly_finance AS
         WITH
         net_worth_yearly AS (
@@ -837,12 +566,9 @@ def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
             nw.YoY_total_balance_percent
         FROM cash_flow_yearly AS cf
         LEFT JOIN net_worth_yearly AS nw USING (year);
-        """
-    )
+    """
 
-    # 7. reporting.view_yearly_net_worth_accounts
-    con.execute(
-        """
+    yearly_nw_accounts_sql = """
         CREATE OR REPLACE VIEW reporting.view_yearly_net_worth_accounts AS
         SELECT
             CAST(year AS BIGINT) AS year,
@@ -856,8 +582,92 @@ def initialize_duckdb_views_and_macros(con: duckdb.DuckDBPyConnection) -> None:
             PARTITION BY year, wealth_source
             ORDER BY month DESC
         ) = 1;
+    """
+
+    return [
+        ("macros", macros_sql),
+        ("assets.view_loan_receivables", loan_receivables_sql),
+        ("assets.view_pension_monthly", pension_monthly_sql),
+        ("assets.view_stocks_monthly", stocks_store.STOCKS_MONTHLY_VIEW_SQL),
+        ("liabilities.view_mortgage_full_schedule", mortgage_view_sql),
+        ("reporting.view_net_worth", stocks_store.NET_WORTH_VIEW_SQL),
+        ("reporting.view_monthly_finance", monthly_finance_sql),
+        ("reporting.view_yearly_finance", yearly_finance_sql),
+        ("reporting.view_yearly_net_worth_accounts", yearly_nw_accounts_sql),
+    ]
+
+
+def _ensure_mortgage_schedule_table(con: duckdb.DuckDBPyConnection, force_rebuild: bool = False) -> None:
+    """Ensures `liabilities.mortgage_schedule` exists (and optionally rebuilds it from terms)."""
+    exists = con.execute(
+        """
+        SELECT COUNT(*) FROM information_schema.tables
+        WHERE table_schema = 'liabilities' AND table_name = 'mortgage_schedule'
+        """
+    ).fetchone()[0] > 0
+    if exists and not force_rebuild:
+        return
+    sched_df = compute_mortgage_schedule_df(con)
+    con.register("_tmp_mortgage_sched_df", sched_df)
+    con.execute(
+        """
+        CREATE OR REPLACE TABLE liabilities.mortgage_schedule AS
+        SELECT
+            CAST(account AS VARCHAR) AS account,
+            CAST(month AS DATE) AS month,
+            CAST(balance AS DOUBLE) AS balance,
+            CAST(monthly_total_paid AS DOUBLE) AS monthly_total_paid,
+            CAST(monthly_principal AS DOUBLE) AS monthly_principal,
+            CAST(monthly_interest AS DOUBLE) AS monthly_interest,
+            CAST(cumulative_principal AS DOUBLE) AS cumulative_principal,
+            CAST(cumulative_interest AS DOUBLE) AS cumulative_interest,
+            CAST(status AS VARCHAR) AS status
+        FROM _tmp_mortgage_sched_df
+        ORDER BY month ASC;
         """
     )
+    con.unregister("_tmp_mortgage_sched_df")
+
+
+def initialize_duckdb_views_and_macros(
+    con: duckdb.DuckDBPyConnection,
+    rebuild_mortgage_table: bool = True,
+    refresh_net_worth_table: bool = True,
+) -> None:
+    """
+    Creates/refreshes SQL compatibility macros, mortgage schedule table, and all
+    canonical analytical views (including Mark-to-Market equity valuation and
+    empty-DB / property-without-mortgage safety).
+    """
+    _ensure_mortgage_schedule_table(con, force_rebuild=rebuild_mortgage_table)
+
+    stmts = dict(get_canonical_view_statements())
+    # Apply prerequisites before reporting.view_net_worth
+    for name in (
+        "macros",
+        "assets.view_loan_receivables",
+        "assets.view_pension_monthly",
+        "assets.view_stocks_monthly",
+        "liabilities.view_mortgage_full_schedule",
+        "reporting.view_net_worth",
+    ):
+        con.execute(stmts[name])
+
+    nw_table_exists = con.execute(
+        """
+        SELECT COUNT(*) FROM information_schema.tables
+        WHERE table_schema = 'reporting' AND table_name = 'table_net_worth'
+        """
+    ).fetchone()[0] > 0
+    if refresh_net_worth_table or not nw_table_exists:
+        con.execute("CREATE OR REPLACE TABLE reporting.table_net_worth AS SELECT * FROM reporting.view_net_worth;")
+
+    for name in (
+        "reporting.view_monthly_finance",
+        "reporting.view_yearly_finance",
+        "reporting.view_yearly_net_worth_accounts",
+    ):
+        con.execute(stmts[name])
 
 
 def init_empty_db(db_path: str, language: str = "en") -> str:
@@ -918,6 +728,8 @@ def init_empty_db(db_path: str, language: str = "en") -> str:
             )
 
         initialize_duckdb_views_and_macros(con)
+        from backend.infrastructure import db_migrations
+        db_migrations.stamp_latest_schema_metadata(con)
         con.execute("CHECKPOINT;")
     finally:
         con.close()

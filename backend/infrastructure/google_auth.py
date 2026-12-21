@@ -373,6 +373,46 @@ def sync_session_to_drive(
     return _do_upload()
 
 
+def _run_family_db_migrations(sess: FamilySession) -> dict:
+    """
+    Runs versioned schema migrations & canonical SQL view refreshes on a newly
+    downloaded family DB. Before any schema version bump, uploads a timestamped
+    safety backup into the user's `Finoob/` Drive folder; after any upgrade or
+    view refresh, syncs the updated DB straight back to Google Drive.
+    """
+    from backend.infrastructure import db_migrations
+
+    if not sess or not sess.db_path or not os.path.exists(sess.db_path):
+        return {"changed": False}
+
+    db_migrations.clear_migrated_cache(sess.db_path)
+
+    def _pre_upgrade_drive_backup(db_path: str, from_ver: int, to_ver: int) -> None:
+        token = _ensure_valid_access_token(sess)
+        if not sess.drive_folder_id:
+            sess.drive_folder_id = gdrive_client.find_or_create_folder(token, "Finoob")
+        ts = datetime.datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        backup_name = f"finoob_pre_migration_v{to_ver}_{ts}.duckdb"
+        gdrive_client.upload_db_file(
+            access_token=token,
+            folder_id=sess.drive_folder_id,
+            src_path=db_path,
+            file_id=None,
+            filename=backup_name,
+            force_overwrite=True,
+        )
+
+    res = db_migrations.migrate_db(sess.db_path, pre_upgrade_backup_cb=_pre_upgrade_drive_backup)
+    if res.get("changed"):
+        reason = (
+            f"schema_migration_v{res.get('to_version', 0)}"
+            if res.get("applied_migrations")
+            else "views_refreshed"
+        )
+        sync_session_to_drive(sess, reason=reason, background=False)
+    return res
+
+
 def reload_session_from_drive(sess: FamilySession) -> tuple[bool, str]:
     """Re-downloads the latest `Finoob/finoob.duckdb` from Drive into `/dev/shm`."""
     try:
@@ -394,6 +434,7 @@ def reload_session_from_drive(sess: FamilySession) -> tuple[bool, str]:
             "last_sync_utc": datetime.datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "reason": "reloaded_from_drive",
         }
+        _run_family_db_migrations(sess)
         st.cache_data.clear()
         return True, "Reloaded latest version from Google Drive."
     except Exception as e:
@@ -624,6 +665,7 @@ def ensure_authenticated_family_session() -> bool:
                     "last_sync_utc": datetime.datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                     "reason": "loaded_from_drive",
                 }
+                _run_family_db_migrations(sess)
 
             with _SESSIONS_LOCK:
                 _SESSIONS[sid] = sess

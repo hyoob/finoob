@@ -22,3 +22,11 @@ Do NOT commit any of the following into tracked source code, UI text, tooltips, 
 - Run `scripts/pre-push.sh` (also installed as `.git/hooks/pre-commit` and `.git/hooks/pre-push`) before every commit and push.
 - Whenever introducing a new configurable personal setting, add a getter/default in `config.py` and document the private key structure rather than placing the personal value in Git.
 - Update `.git/privacy-blocklist.txt` (local-only, never committed) whenever new personal institutions or identifiers are introduced in `.streamlit/secrets.toml`.
+
+## Database Schema Evolution & Release Workflow
+
+- **Additive Migrations Only**: Prefer adding new columns (with safe defaults) or new tables over renaming/dropping existing columns so older household DuckDB files upgrade seamlessly.
+- **Versioned Migrations**: Register every schema change as a new sequential entry in `backend/infrastructure/db_migrations.py` (`MIGRATIONS` / `LATEST_SCHEMA_VERSION`). Pre-migration backups and post-migration Google Drive sync happen automatically on login.
+- **Canonical SQL Views**: Keep analytical views in `duckdb_schema.get_canonical_view_statements()` / `stocks_store.py`; editing any view automatically updates `views_checksum` and refreshes existing household DBs on next open.
+- **Staged Releases (`master` → `family`)**: Develop and verify changes on `master` (personal staging) before fast-forwarding the `family` branch used by the shared family deployment.
+- **DuckDB Version Discipline**: Test `duckdb` package upgrades on a copy of a real `.duckdb` file before deploying, and never downgrade `duckdb` after newer versions have written to household Drive files.

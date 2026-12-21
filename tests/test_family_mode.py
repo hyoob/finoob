@@ -341,6 +341,119 @@ class TestFamilyMode(unittest.TestCase):
             tx_cats_fr = [r["category"] for r in db_client.run_query("SELECT category FROM bank_transactions.transactions")]
             self.assertEqual(tx_cats_fr, ["Courses & Alimentation"])
 
+    def test_09_versioned_migrations_views_refresh_and_drive_backup(self):
+        """
+        Verifies:
+          1. Fresh `init_empty_db` is stamped at `LATEST_SCHEMA_VERSION` + current `views_checksum` (no-op on open).
+          2. Legacy DB (`v0`, missing `owner` column, stale view) upgrades via `migrate_db`, invokes pre-upgrade backup once,
+             and becomes a fast no-op on subsequent opens.
+          3. Changing `views_checksum` refreshes SQL views automatically without bumping `schema_version`.
+          4. Family `_run_family_db_migrations` uploads a timestamped backup + syncs upgraded DB back to Drive.
+        """
+        import time
+        from backend.infrastructure import db_migrations
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Fresh DB starts up-to-date
+            fresh_db = os.path.join(tmp, "finoob_fresh.duckdb")
+            duckdb_schema.init_empty_db(fresh_db, language="fr")
+            info = db_migrations.get_db_schema_info(fresh_db)
+            self.assertEqual(info["schema_version"], db_migrations.LATEST_SCHEMA_VERSION)
+            self.assertTrue(info["up_to_date"])
+            db_migrations.clear_migrated_cache(fresh_db)
+            noop = db_migrations.migrate_db(fresh_db)
+            self.assertFalse(noop["changed"])
+            self.assertFalse(noop["backup_taken"])
+
+            # 2. Legacy DB (v0 without owner col, dim_owners, or schema_version)
+            legacy_db = os.path.join(tmp, "finoob_legacy.duckdb")
+            duckdb_schema.init_empty_db(legacy_db, language="en")
+            con = duckdb.connect(legacy_db)
+            con.execute("ALTER TABLE accounts.dim_accounts DROP COLUMN owner")
+            con.execute("DROP TABLE accounts.dim_owners")
+            con.execute("DELETE FROM settings.dim_config WHERE key IN ('schema_version', 'views_checksum')")
+            con.execute("CREATE OR REPLACE VIEW reporting.view_monthly_finance AS SELECT 'stale' AS month")
+            con.close()
+
+            backup_calls = []
+
+            def _backup_cb(p, from_v, to_v):
+                backup_calls.append((p, from_v, to_v))
+
+            db_migrations.clear_migrated_cache(legacy_db)
+            res = db_migrations.migrate_db(legacy_db, pre_upgrade_backup_cb=_backup_cb)
+            self.assertTrue(res["changed"])
+            self.assertEqual(res["from_version"], 0)
+            self.assertEqual(res["to_version"], db_migrations.LATEST_SCHEMA_VERSION)
+            self.assertTrue(res["backup_taken"])
+            self.assertEqual(len(backup_calls), 1)
+            self.assertEqual(backup_calls[0][1:], (0, db_migrations.LATEST_SCHEMA_VERSION))
+
+            # Verify owner column restored & stale view replaced
+            con = duckdb.connect(legacy_db, read_only=True)
+            acc_cols = [r[0] for r in con.execute("DESCRIBE accounts.dim_accounts").fetchall()]
+            self.assertIn("owner", acc_cols)
+            mf_cols = [r[0] for r in con.execute("DESCRIBE reporting.view_monthly_finance").fetchall()]
+            self.assertIn("savings_rate", mf_cols)
+            con.close()
+
+            # Second run is a no-op
+            res2 = db_migrations.migrate_db(legacy_db, pre_upgrade_backup_cb=_backup_cb)
+            self.assertFalse(res2["changed"])
+            self.assertEqual(len(backup_calls), 1)
+
+            # 3. Stale views_checksum refreshes views automatically even at LATEST_SCHEMA_VERSION
+            con = duckdb.connect(legacy_db)
+            con.execute("UPDATE settings.dim_config SET value = 'outdated_hash' WHERE key = 'views_checksum'")
+            con.execute("CREATE OR REPLACE VIEW reporting.view_yearly_finance AS SELECT 1999 AS year")
+            con.close()
+            db_migrations.clear_migrated_cache(legacy_db)
+            res3 = db_migrations.migrate_db(legacy_db, pre_upgrade_backup_cb=_backup_cb)
+            self.assertTrue(res3["changed"])
+            self.assertTrue(res3["views_refreshed"])
+            self.assertEqual(res3["applied_migrations"], [])
+            self.assertFalse(res3["backup_taken"])
+            con = duckdb.connect(legacy_db, read_only=True)
+            yf_cols = [r[0] for r in con.execute("DESCRIBE reporting.view_yearly_finance").fetchall()]
+            self.assertIn("savings_rate", yf_cols)
+            con.close()
+
+            # 4. Family mode _run_family_db_migrations uploads backup & syncs upgraded DB to Drive
+            fam_db = os.path.join(tmp, "finoob_fam_legacy.duckdb")
+            duckdb_schema.init_empty_db(fam_db, language="fr")
+            con = duckdb.connect(fam_db)
+            con.execute("DELETE FROM settings.dim_config WHERE key IN ('schema_version', 'views_checksum')")
+            con.close()
+
+            sess = google_auth.FamilySession(
+                sid="sid_mig_test",
+                user_id="uid_mig",
+                email="family@example.com",
+                display_name="Family Test",
+                access_token="tok_mig",
+                refresh_token="ref_mig",
+                token_expires_at=time.time() + 3600,
+                db_path=fam_db,
+                drive_folder_id="folder_mig",
+                drive_file_id="file_mig",
+                drive_revision_id="rev_before",
+            )
+            uploaded_names = []
+
+            def _mock_upload(access_token, folder_id, src_path, file_id=None, expected_revision_id=None, filename="finoob.duckdb", force_overwrite=False):
+                uploaded_names.append((filename, file_id))
+                return {"id": file_id or "backup_file_id", "headRevisionId": "rev_after"}
+
+            with mock.patch.object(gdrive_client, "upload_db_file", side_effect=_mock_upload):
+                mig_out = google_auth._run_family_db_migrations(sess)
+            self.assertTrue(mig_out["changed"])
+            self.assertTrue(mig_out["backup_taken"])
+            self.assertEqual(len(uploaded_names), 2)
+            self.assertTrue(uploaded_names[0][0].startswith("finoob_pre_migration_v"))
+            self.assertIsNone(uploaded_names[0][1])
+            self.assertEqual(uploaded_names[1], ("finoob.duckdb", "file_mig"))
+            self.assertEqual(sess.drive_revision_id, "rev_after")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

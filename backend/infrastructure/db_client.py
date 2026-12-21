@@ -14,6 +14,7 @@ import streamlit as st
 from google.cloud import bigquery, storage
 from google.oauth2 import service_account
 
+import backend.infrastructure.db_migrations as db_migrations
 import backend.infrastructure.queries as queries
 import backend.infrastructure.stocks_store as stocks_store
 import backend.infrastructure.storage_backend as storage_backend
@@ -285,9 +286,11 @@ def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
         blob.download_to_filename(tmp_path, timeout=60)
         with user_context.get_db_lock(config.DUCKDB_PROD_PATH):
             shutil.move(tmp_path, config.DUCKDB_PROD_PATH)
+            db_migrations.clear_migrated_cache(config.DUCKDB_PROD_PATH)
             if also_reset_dev or not os.path.exists(config.DUCKDB_DEV_PATH):
                 with user_context.get_db_lock(config.DUCKDB_DEV_PATH):
                     shutil.copy2(config.DUCKDB_PROD_PATH, config.DUCKDB_DEV_PATH)
+                    db_migrations.clear_migrated_cache(config.DUCKDB_DEV_PATH)
 
         size_bytes = os.path.getsize(config.DUCKDB_PROD_PATH)
         _write_sync_status("ok", reason="restored_from_gcs", size_bytes=size_bytes)
@@ -300,10 +303,6 @@ def restore_prod_db_from_gcs(also_reset_dev: bool = True) -> tuple[bool, str]:
                 os.remove(tmp_path)
             except Exception:
                 pass
-
-
-_MIGRATED_DB_PATHS: set[str] = set()
-_MIGRATED_GUARD = threading.Lock()
 
 
 def _connect_duckdb(db_path: str, read_only: bool = False) -> duckdb.DuckDBPyConnection:
@@ -319,76 +318,11 @@ def _connect_duckdb(db_path: str, read_only: bool = False) -> duckdb.DuckDBPyCon
 
 
 def _migrate_single_db(db_p: str):
-    """Idempotently ensures latest schema additions exist on a specific DuckDB file."""
-    norm = os.path.abspath(db_p)
-    with _MIGRATED_GUARD:
-        if norm in _MIGRATED_DB_PATHS:
-            return
-    if not os.path.exists(db_p):
-        return
-    with user_context.get_db_lock(db_p):
-        try:
-            con = _connect_duckdb(db_p)
-            try:
-                cols = [r[0] for r in con.execute("DESCRIBE accounts.dim_accounts").fetchall()]
-                if "owner" not in cols:
-                    con.execute("ALTER TABLE accounts.dim_accounts ADD COLUMN owner VARCHAR")
-                con.execute(
-                    """
-                    UPDATE accounts.dim_accounts
-                    SET owner = 'Joint'
-                    WHERE owner IS NULL OR TRIM(owner) = ''
-                    """
-                )
-                con.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS accounts.dim_owners (
-                        owner_name VARCHAR,
-                        sort_order INTEGER,
-                        updated_at TIMESTAMP WITH TIME ZONE
-                    )
-                    """
-                )
-                existing_owners = {
-                    str(r[0]).strip().lower()
-                    for r in con.execute("SELECT owner_name FROM accounts.dim_owners WHERE owner_name IS NOT NULL").fetchall()
-                    if str(r[0]).strip()
-                }
-                acc_owners = [
-                    str(r[0]).strip()
-                    for r in con.execute(
-                        "SELECT DISTINCT owner FROM accounts.dim_accounts WHERE owner IS NOT NULL AND TRIM(owner) != '' ORDER BY owner"
-                    ).fetchall()
-                ]
-                for candidate in acc_owners:
-                    if candidate and candidate.lower() not in existing_owners:
-                        next_ord = len(existing_owners) + 1
-                        con.execute(
-                            "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
-                            [candidate, next_ord],
-                        )
-                        existing_owners.add(candidate.lower())
-                if not existing_owners:
-                    con.execute(
-                        "INSERT INTO accounts.dim_owners (owner_name, sort_order, updated_at) VALUES ('Joint', 1, CURRENT_TIMESTAMP)"
-                    )
-                stocks_store.ensure_stocks_schema_in_con(con)
-                con.execute("CREATE SCHEMA IF NOT EXISTS settings;")
-                con.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS settings.dim_config (
-                        key VARCHAR PRIMARY KEY,
-                        value VARCHAR,
-                        updated_at TIMESTAMP WITH TIME ZONE
-                    )
-                    """
-                )
-            finally:
-                con.close()
-            with _MIGRATED_GUARD:
-                _MIGRATED_DB_PATHS.add(norm)
-        except Exception as e:
-            print(f"[DuckDB Schema Migration] Warning on {db_p}: {e}")
+    """Idempotently upgrades `db_p` via the versioned schema & view migration runner."""
+    try:
+        db_migrations.migrate_db(db_p)
+    except Exception as e:
+        print(f"[DuckDB Schema Migration] Warning on {db_p}: {e}")
 
 
 def _ensure_schema_migrations(db_path: str | None = None):

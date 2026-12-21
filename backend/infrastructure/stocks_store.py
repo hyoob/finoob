@@ -126,6 +126,7 @@ WITH
 dates_config AS (
     SELECT
         (SELECT CAST(drawdown_date AS DATE) FROM liabilities.dim_mortgage_terms LIMIT 1) AS mortgage_drawdown,
+        (SELECT MIN(CAST(valuation_date AS DATE)) FROM assets.dim_property_assets) AS first_property_date,
         (SELECT MIN(CAST(start_date AS DATE)) FROM assets.dim_loans) AS loan_funding
 ),
 loan_source AS (
@@ -150,6 +151,31 @@ pension_source AS (
 stocks_source AS (
     SELECT account, month, balance
     FROM assets.view_stocks_monthly
+    UNION ALL
+    SELECT
+        'Stocks' AS account,
+        LAST_DAY(CAST(s.Date AS DATE)) AS month,
+        CAST(s.Total_Vested_after_tax AS DOUBLE) AS balance
+    FROM assets.stocks s
+    WHERE NOT EXISTS (SELECT 1 FROM assets.view_stocks_monthly)
+      AND s.Date IS NOT NULL
+      AND s.Total_Vested_after_tax IS NOT NULL
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY LAST_DAY(CAST(s.Date AS DATE))
+        ORDER BY CAST(s.Date AS DATE) DESC, s.Total_Vested_GSUs DESC NULLS LAST
+    ) = 1
+),
+earliest_date AS (
+    SELECT COALESCE(
+        LEAST(
+            (SELECT MIN(CAST(date AS DATE)) FROM bank_transactions.transactions),
+            (SELECT MIN(CAST(valuation_date AS DATE)) FROM assets.dim_property_assets),
+            (SELECT MIN(CAST(start_date AS DATE)) FROM assets.dim_loans),
+            (SELECT MIN(CAST(Effective_Date AS DATE)) FROM assets.raw_pension_gsheet),
+            (SELECT MIN(CAST(month AS DATE)) FROM assets.view_stocks_monthly)
+        ),
+        CURRENT_DATE
+    ) AS min_dt
 ),
 all_accounts_and_months AS (
     SELECT account, LAST_DAY(CAST(month AS DATE)) AS month
@@ -170,7 +196,7 @@ all_accounts_and_months AS (
     )
     CROSS JOIN UNNEST(
         generate_series(
-            (SELECT MIN(CAST(date AS DATE)) FROM bank_transactions.transactions),
+            (SELECT min_dt FROM earliest_date),
             CURRENT_DATE,
             INTERVAL 1 MONTH
         )
@@ -189,7 +215,7 @@ monthly_balance AS (
                 )
             WHEN aam.account IN (SELECT property_name FROM assets.dim_property_assets) THEN
                 IF(
-                    aam.month >= LAST_DAY(cfg.mortgage_drawdown),
+                    aam.month >= LAST_DAY(COALESCE(cfg.mortgage_drawdown, cfg.first_property_date)),
                     COALESCE(
                         LAST_VALUE(p.balance IGNORE NULLS) OVER (
                             PARTITION BY aam.account
