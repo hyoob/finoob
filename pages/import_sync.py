@@ -31,13 +31,14 @@ if "_import_modules_reloaded_v8" not in st.session_state:
     st.session_state["_import_modules_reloaded_v8"] = True
 
 # This sets the title, layout
-ui.init_page("Import")
+ui.init_page("Import & Sync")
 
 # loads all data variables
 categories, category_options, account_map, table_id = app_service.load_global_context()
 
 hdr_col1, hdr_col2, hdr_col3 = st.columns([2.1, 1.05, 1.05])
-hdr_col1.header(i18n.t("imp.header"))
+with hdr_col1:
+    ui.render_page_header(i18n.t("imp.header"))
 if config.ENV == "dev":
     hdr_col2.write("")
     if hdr_col2.button(

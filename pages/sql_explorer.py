@@ -7,14 +7,12 @@ import config
 import ui
 from backend.infrastructure import db_client
 
-ui.init_page("SQL Explorer")
+ui.init_page("SQL Explorer", header_title="SQL Explorer")
 if config.is_family_mode():
     st.warning("SQL Explorer is disabled in Family Mode.")
     st.stop()
 
-st.title("🔍 SQL Explorer")
-
-env_badge = "🔴 **PRODUCTION** (`data/finoob.duckdb`)" if config.ENV == "prod" else "🟢 **DEV SANDBOX** (`data/finoob_dev.duckdb`)"
+env_badge = "**PRODUCTION** (`data/finoob.duckdb`)" if config.ENV == "prod" else "**DEV SANDBOX** (`data/finoob_dev.duckdb`)"
 st.caption(f"Active Database: {env_badge}")
 
 PRESET_QUERIES = {

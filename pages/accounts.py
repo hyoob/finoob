@@ -17,10 +17,8 @@ if "_accounts_modules_reloaded_v3" not in st.session_state:
     importlib.reload(ui)
     st.session_state["_accounts_modules_reloaded_v3"] = True
 
-ui.init_page("Cash & Accounts")
+ui.init_page("Cash & Accounts", header_title=i18n.t("page.accounts.title"))
 categories, category_options, account_map, table_id = app_service.load_global_context()
-
-st.title(i18n.t("page.accounts.title"))
 
 if st.session_state.get("accounts_save_banner"):
     st.success(st.session_state.pop("accounts_save_banner"))
@@ -82,41 +80,46 @@ with tab_overview:
         help="Total Cash & Savings grouped by account owner.",
     )
 
-    st.divider()
+    st.write("")
 
-    # Alert banner if any linked Open Banking consent is expired or expiring within 14 days
+    # Alert banner with direct 1-click link if any Open Banking consent is expired or expiring within 14 days
     if "consent_days_left" in df.columns:
         expiring_df = df[df["consent_days_left"].notna() & (df["consent_days_left"] <= 14)]
         for _, exp_row in expiring_df.iterrows():
             days_left = int(exp_row["consent_days_left"])
-            if days_left < 0:
-                st.error(
-                    f"🚨 Open Banking link for **{exp_row['account_name']}** expired {abs(days_left)} day(s) ago. "
-                    "Re-authorize it on the **📥 Import & Sync** page."
-                )
-            else:
-                st.warning(
-                    f"⚠️ Open Banking link for **{exp_row['account_name']}** expires in **{days_left} day(s)**. "
-                    "Re-authorize it soon on the **📥 Import & Sync** page."
-                )
+            al_c1, al_c2 = st.columns([4.5, 1.2])
+            with al_c1:
+                if days_left < 0:
+                    st.error(
+                        f"Open Banking link for **{exp_row['account_name']}** expired {abs(days_left)} day(s) ago.",
+                        icon=":material/link_off:",
+                    )
+                else:
+                    st.warning(
+                        f"Open Banking link for **{exp_row['account_name']}** expires in **{days_left} day(s)**.",
+                        icon=":material/schedule:",
+                    )
+            with al_c2:
+                st.page_link("pages/import_sync.py", label="Reconnect", icon=":material/sync:", use_container_width=True)
 
-    styled_df = ui.format_accounts_table(df)
-    st.dataframe(
-        styled_df,
-        column_config=ui.get_accounts_table_config(),
-        use_container_width=True,
-        hide_index=True,
-        column_order=[
-            "account_name",
-            "owner",
-            "bank",
-            "account_type",
-            "balance",
-            "last_updated",
-            "open_banking_status",
-            "consent_expiry",
-        ],
-    )
+    with st.container(border=True):
+        styled_df = ui.format_accounts_table(df)
+        st.dataframe(
+            styled_df,
+            column_config=ui.get_accounts_table_config(),
+            use_container_width=True,
+            hide_index=True,
+            column_order=[
+                "account_name",
+                "owner",
+                "bank",
+                "account_type",
+                "balance",
+                "last_updated",
+                "open_banking_status",
+                "consent_expiry",
+            ],
+        )
 
     st.divider()
     st.subheader(i18n.t("acc.audit.title"))

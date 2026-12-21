@@ -7,19 +7,19 @@ from backend import i18n
 def _build_personal_navigation():
     return {
         "": [
-            st.Page("pages/dashboard.py", title="Dashboard", icon="📊", default=True),
+            st.Page("pages/dashboard.py", title="Dashboard", icon=":material/dashboard:", default=True),
         ],
-        "⚖️ Balance Sheet": [
-            st.Page("pages/accounts.py", title="Cash & Accounts", icon="💳", url_path="accounts"),
-            st.Page("pages/assets_and_loans.py", title="Assets & Investments", icon="📈", url_path="assets-loans"),
-            st.Page("pages/liabilities.py", title="Liabilities", icon="📉", url_path="liabilities"),
+        "Balance Sheet": [
+            st.Page("pages/accounts.py", title="Cash & Accounts", icon=":material/account_balance:", url_path="accounts"),
+            st.Page("pages/assets_and_loans.py", title="Assets & Investments", icon=":material/trending_up:", url_path="assets-loans"),
+            st.Page("pages/liabilities.py", title="Liabilities", icon=":material/home:", url_path="liabilities"),
         ],
-        "🔄 Transactions": [
-            st.Page("pages/import_sync.py", title="Import & Sync", icon="📥", url_path="import"),
-            st.Page("pages/rules_and_backfill.py", title="Rules & Backfill", icon="🏷️", url_path="rules-backfill"),
+        "Transactions": [
+            st.Page("pages/import_sync.py", title="Import & Sync", icon=":material/sync:", url_path="import"),
+            st.Page("pages/rules_and_backfill.py", title="Rules & Backfill", icon=":material/sell:", url_path="rules-backfill"),
         ],
-        "🛠️ Tools": [
-            st.Page("pages/sql_explorer.py", title="SQL Explorer", icon="🔍", url_path="sql-explorer"),
+        "Tools": [
+            st.Page("pages/sql_explorer.py", title="SQL Explorer", icon=":material/database:", url_path="sql-explorer"),
         ],
     }
 
@@ -35,28 +35,28 @@ def _build_family_navigation():
     has_mortgage = bool(hh.get("module_mortgage", False))
 
     balance_pages = [
-        st.Page("pages/accounts.py", title=i18n.t("nav.accounts"), icon="💳", url_path="accounts"),
+        st.Page("pages/accounts.py", title=i18n.t("nav.accounts"), icon=":material/account_balance:", url_path="accounts"),
     ]
     if has_any_asset:
         balance_pages.append(
-            st.Page("pages/assets_and_loans.py", title=i18n.t("nav.assets"), icon="📈", url_path="assets-loans")
+            st.Page("pages/assets_and_loans.py", title=i18n.t("nav.assets"), icon=":material/trending_up:", url_path="assets-loans")
         )
     if has_mortgage:
         balance_pages.append(
-            st.Page("pages/liabilities.py", title=i18n.t("nav.liabilities"), icon="📉", url_path="liabilities")
+            st.Page("pages/liabilities.py", title=i18n.t("nav.liabilities"), icon=":material/home:", url_path="liabilities")
         )
 
     return {
         "": [
-            st.Page("pages/dashboard.py", title=i18n.t("nav.dashboard"), icon="📊", default=True),
+            st.Page("pages/dashboard.py", title=i18n.t("nav.dashboard"), icon=":material/dashboard:", default=True),
         ],
         i18n.t("nav.section.balance_sheet"): balance_pages,
         i18n.t("nav.section.transactions"): [
-            st.Page("pages/import_sync.py", title=i18n.t("nav.import"), icon="📥", url_path="import"),
-            st.Page("pages/rules_and_backfill.py", title=i18n.t("nav.rules"), icon="🏷️", url_path="rules-backfill"),
+            st.Page("pages/import_sync.py", title=i18n.t("nav.import"), icon=":material/sync:", url_path="import"),
+            st.Page("pages/rules_and_backfill.py", title=i18n.t("nav.rules"), icon=":material/sell:", url_path="rules-backfill"),
         ],
         i18n.t("nav.section.tools"): [
-            st.Page("pages/settings.py", title=i18n.t("nav.settings"), icon="⚙️", url_path="settings"),
+            st.Page("pages/settings.py", title=i18n.t("nav.settings"), icon=":material/settings:", url_path="settings"),
         ],
     }
 

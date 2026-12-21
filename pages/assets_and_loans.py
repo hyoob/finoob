@@ -277,8 +277,7 @@ def _render_pension_retirement_simulator_fragment(pen_kpis: dict):
 
     ui.render_pension_projection_chart(proj_df)
 
-ui.init_page("Assets & Investments")
-st.title("📈 Assets & Investments")
+ui.init_page("Assets & Investments", header_title="Assets & Investments")
 
 if st.session_state.get("assets_save_banner"):
     st.success(st.session_state.pop("assets_save_banner"))
@@ -305,10 +304,10 @@ if config.is_family_mode():
     tab_pension = _tmap.get("pension")
 else:
     tab_loans, tab_property, tab_stocks, tab_pension = st.tabs([
-        "🤝 Loans & Receivables",
-        "🏡 Property Valuations",
-        "📈 Stocks & Vesting",
-        "🧓 Pension",
+        "Loans & Receivables",
+        "Property Valuations",
+        "Stocks & Vesting",
+        "Pension",
     ])
 
 # =====================================================================

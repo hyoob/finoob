@@ -130,14 +130,266 @@ def render_brand_header(
     )
 
 
+BRAND_COLORS = {
+    "navy": "#1F2A3C",
+    "emerald": "#16B882",
+    "amber": "#F6A412",
+    "slate_blue": "#3B82F6",
+    "indigo": "#6366F1",
+    "coral": "#EF4444",
+    "muted": "#64748B",
+    "grid": "#E2E8F0",
+}
+
+BRAND_CHART_PALETTE = [
+    "#16B882",  # Finoob Emerald
+    "#1F2A3C",  # Finoob Navy
+    "#F6A412",  # Finoob Amber
+    "#3B82F6",  # Slate Blue
+    "#6366F1",  # Indigo
+    "#06B6D4",  # Cyan
+    "#EC4899",  # Rose
+    "#64748B",  # Muted Slate
+]
+
+
+def apply_brand_vega_config(spec: dict) -> dict:
+    """Applies cohesive Finoob Vega-Lite typography, subtle dashed gridlines, and clean axes."""
+    cfg = dict(spec.get("config") or {})
+    cfg.setdefault("font", "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif")
+    cfg.setdefault("background", "transparent")
+    cfg.setdefault("view", {"stroke": "transparent"})
+    cfg.setdefault(
+        "axis",
+        {
+            "domain": False,
+            "tickColor": "transparent",
+            "gridColor": "rgba(100, 116, 139, 0.16)",
+            "gridDash": [3, 3],
+            "labelColor": "#64748B",
+            "titleColor": "#475569",
+            "labelFontSize": 11,
+            "titleFontSize": 11,
+            "titleFontWeight": 600,
+            "labelPadding": 6,
+            "titlePadding": 10,
+        },
+    )
+    cfg.setdefault(
+        "axisX",
+        {
+            "grid": False,
+        },
+    )
+    cfg.setdefault(
+        "legend",
+        {
+            "labelColor": "#475569",
+            "titleColor": "#1F2A3C",
+            "labelFontSize": 11,
+            "symbolType": "circle",
+            "symbolSize": 70,
+        },
+    )
+    out = dict(spec)
+    out["config"] = cfg
+    return out
+
+
+def render_vega_chart(data_or_spec=None, spec=None, use_container_width=True, **kwargs):
+    """Renders a Vega-Lite chart with unified Finoob typography, gridlines, and axis polish."""
+    if spec is None and isinstance(data_or_spec, dict):
+        return st.vega_lite_chart(
+            spec=apply_brand_vega_config(data_or_spec),
+            use_container_width=use_container_width,
+            **kwargs,
+        )
+    return st.vega_lite_chart(
+        data_or_spec,
+        apply_brand_vega_config(spec) if isinstance(spec, dict) else spec,
+        use_container_width=use_container_width,
+        **kwargs,
+    )
+
+
+def inject_brand_css() -> None:
+    """Injects lightweight Finoob design-system CSS (cards, KPI styling, spacing, tabular numerals)."""
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
+
+        /* Tighter, modern main canvas padding */
+        .block-container {
+            padding-top: 1.5rem !important;
+            padding-bottom: 2.5rem !important;
+            max-width: 1440px;
+        }
+
+        /* Crisp sidebar separation */
+        section[data-testid="stSidebar"] {
+            border-right: 1px solid rgba(31, 42, 60, 0.08);
+        }
+        section[data-testid="stSidebar"] [data-testid="stSidebarNav"] {
+            padding-top: 0.25rem;
+        }
+        section[data-testid="stSidebar"] [data-testid="stSidebarNavSeparator"] {
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: #64748B;
+            margin-top: 0.5rem;
+        }
+
+        /* KPI Metric Cards */
+        [data-testid="stMetric"] {
+            background: var(--secondary-background-color);
+            border: 1px solid rgba(31, 42, 60, 0.09);
+            border-radius: 12px;
+            padding: 0.85rem 1.05rem;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+            transition: border-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        [data-testid="stMetric"]:hover {
+            border-color: rgba(22, 184, 130, 0.45);
+            box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.78rem !important;
+            font-weight: 600 !important;
+            color: #64748B !important;
+            letter-spacing: 0.01em;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.55rem !important;
+            font-weight: 700 !important;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: -0.02em;
+        }
+        [data-testid="stMetricDelta"] {
+            font-size: 0.78rem !important;
+            font-weight: 500 !important;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Elevated bordered containers (cards) */
+        [data-testid="stVerticalBlockBorderWrapper"] {
+            background: var(--secondary-background-color);
+            border: 1px solid rgba(31, 42, 60, 0.09) !important;
+            border-radius: 14px !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        }
+
+        /* Cleaner Tab Strip */
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 0.35rem;
+            border-bottom: 1px solid rgba(31, 42, 60, 0.1);
+            padding-bottom: 0.1rem;
+        }
+        .stTabs [data-baseweb="tab"] {
+            font-weight: 500;
+            font-size: 0.9rem;
+            padding: 0.45rem 0.85rem;
+            border-radius: 8px 8px 0 0;
+        }
+        .stTabs [aria-selected="true"] {
+            font-weight: 600 !important;
+        }
+
+        /* Buttons & Expanders */
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 9px !important;
+            font-weight: 500 !important;
+            transition: all 0.15s ease;
+        }
+        [data-testid="stExpander"] {
+            background: var(--secondary-background-color);
+            border: 1px solid rgba(31, 42, 60, 0.09) !important;
+            border-radius: 12px !important;
+        }
+        [data-testid="stDataFrame"] {
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Subtler dividers when still used */
+        hr {
+            margin: 1.1rem 0 !important;
+            border-color: rgba(31, 42, 60, 0.08) !important;
+        }
+
+        /* Typography polish */
+        h1 {
+            font-size: 1.75rem !important;
+            font-weight: 700 !important;
+            letter-spacing: -0.025em !important;
+            margin-bottom: 0.25rem !important;
+        }
+        h2, h3 {
+            font-weight: 650 !important;
+            letter-spacing: -0.015em !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_page_header(title: str, subtitle: str | None = None) -> None:
+    """
+    Renders a single, compact, modern page header row.
+    In personal mode, adds a subtle Dev/Prod pill aligned to the right so there's
+    no redundant double H1 above the fold.
+    """
+    safe_title = html.escape(str(title))
+    badge_html = ""
+    if not config.is_family_mode():
+        if config.ENV == "dev":
+            badge_html = (
+                '<span style="font-size:0.74rem;font-weight:600;padding:3px 10px;'
+                'border-radius:999px;background:rgba(22,184,130,0.14);color:#0F8B62;'
+                'border:1px solid rgba(22,184,130,0.35);letter-spacing:0.03em;text-transform:uppercase;">'
+                'Dev Sandbox</span>'
+            )
+        else:
+            badge_html = (
+                '<span style="font-size:0.74rem;font-weight:600;padding:3px 10px;'
+                'border-radius:999px;background:rgba(31,42,60,0.08);color:#475569;'
+                'border:1px solid rgba(31,42,60,0.15);letter-spacing:0.03em;text-transform:uppercase;">'
+                'Live</span>'
+            )
+    sub_html = (
+        f'<div style="font-size:0.88rem;color:#64748B;margin-top:2px;">{html.escape(subtitle)}</div>'
+        if subtitle
+        else ""
+    )
+    st.markdown(
+        f'<div style="display:flex;align-items:center;justify-content:space-between;'
+        f'gap:12px;margin:0 0 0.85rem 0;">'
+        f'<div>'
+        f'<div style="font-size:1.65rem;font-weight:700;line-height:1.2;letter-spacing:-0.025em;">{safe_title}</div>'
+        f'{sub_html}'
+        f'</div>'
+        f'<div>{badge_html}</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def display_title(env):
-    """Displays the branded Finoob header with subtle environment badge in personal mode."""
-    if config.is_family_mode():
-        render_brand_header("Finoob")
-    elif env == "dev":
-        render_brand_header("Finoob", badge_text="Development", badge_bg="rgba(22, 184, 130, 0.15)", badge_fg="#16B882")
-    else:
-        render_brand_header("Finoob", badge_text="Production", badge_bg="rgba(239, 68, 68, 0.14)", badge_fg="#EF4444")
+    """Legacy wrapper kept for backwards compatibility; prefer `init_page(..., header_title=...)`."""
+    if not config.is_family_mode() and env == "dev":
+        st.markdown(
+            '<div style="display:flex;justify-content:flex-end;margin:-0.35rem 0 0.25rem 0;">'
+            '<span style="font-size:0.72rem;font-weight:600;padding:2px 9px;border-radius:999px;'
+            'background:rgba(22,184,130,0.14);color:#0F8B62;border:1px solid rgba(22,184,130,0.35);'
+            'letter-spacing:0.03em;text-transform:uppercase;">Dev Sandbox</span></div>',
+            unsafe_allow_html=True,
+        )
 
 def get_categorization_editor_config(category_options):
     """Returns the column configuration for the categorization editor."""
@@ -254,18 +506,20 @@ def style_credit_column(df):
     return df.style.map(_credit_css, subset=target_cols)
 
 
-def init_page(page_title_suffix=None):
+def init_page(page_title_suffix=None, header_title=None, subtitle=None):
     """
-    Standard header for all pages.
-    1. Sets page config (Browser tab title, layout)
-    2. Synchronizes and renders the Sidebar Environment Switcher (Dev / Prod)
-    3. Displays the visual App Title (Dev/Prod)
+    Standard page initializer:
+      1. Sets browser tab title, layout, and Finoob favicon
+      2. Injects Finoob design-system CSS and renders the sidebar logo
+      3. Renders streamlined Sidebar controls (Family Mode vs. Personal Mode)
+      4. Renders a single crisp page header when `header_title` is provided
     """
     browser_title = "Finoob"
     if page_title_suffix:
-        browser_title += f" - {page_title_suffix}"
+        browser_title += f" · {page_title_suffix}"
 
     st.set_page_config(layout="wide", page_title=browser_title, page_icon=get_page_icon())
+    inject_brand_css()
     render_sidebar_logo()
 
     # 1. Sync environment from session state
@@ -284,61 +538,77 @@ def init_page(page_title_suffix=None):
             st.divider()
             who = ctx.display_name or ctx.email or ""
             if who:
-                st.caption(f"👤 {i18n.t('sidebar.signed_in_as')}: **{who}**")
+                st.caption(f"**{who}**")
 
-            # Drive sync status badge + manual sync trigger
+            # Compact Drive sync status + 1-click sync icon button
             sync_info = storage_backend.get_sync_status()
             if sync_info.get("status") == "error":
-                st.error(f"⚠️ {i18n.t('sidebar.drive_error')}: {sync_info.get('error', '')}")
-            elif sync_info.get("last_sync_utc"):
-                st.caption(f"☁️ {i18n.t('sidebar.drive_synced')} · `{sync_info['last_sync_utc']}`")
+                st.error(f"{i18n.t('sidebar.drive_error')}: {sync_info.get('error', '')}", icon=":material/cloud_off:")
             else:
-                st.caption(f"☁️ {i18n.t('sidebar.drive_synced')}")
+                ts_lbl = sync_info.get("last_sync_utc") or ""
+                st.caption(
+                    f":material/cloud_done: {i18n.t('sidebar.drive_synced')}"
+                    + (f" · `{ts_lbl}`" if ts_lbl else "")
+                )
 
-            if st.button(i18n.t("sidebar.drive_sync_now"), use_container_width=True, key="sidebar_drive_sync_btn"):
-                with st.spinner(i18n.t("sidebar.drive_syncing")):
-                    ok, msg = storage_backend.sync_after_write(reason="manual_drive_sync", background=False)
-                if ok:
-                    st.toast(f"☁️ {msg}", icon="✅")
-                    st.rerun()
-                else:
-                    st.error(msg)
-
-            # Quick Language toggle (FR / EN)
+            # Quick Language segmented control (FR | EN)
             cur_lang = hh_settings.get("language", "en")
             lang_opts = ["fr", "en"]
-            new_lang = st.radio(
+            new_lang = st.segmented_control(
                 i18n.t("sidebar.language"),
                 options=lang_opts,
-                index=lang_opts.index(cur_lang) if cur_lang in lang_opts else 0,
-                format_func=lambda c: "🇫🇷 FR" if c == "fr" else "🇬🇧 EN",
-                horizontal=True,
-                key="sidebar_lang_radio",
+                default=cur_lang if cur_lang in lang_opts else "fr",
+                format_func=lambda c: "FR" if c == "fr" else "EN",
+                label_visibility="collapsed",
+                key="sidebar_lang_seg",
             )
-            if new_lang != cur_lang:
+            if new_lang and new_lang != cur_lang:
                 settings_service.save_household_settings({"language": new_lang})
                 st.rerun()
 
-            if st.button(i18n.t("sidebar.sign_out"), use_container_width=True, key="sidebar_sign_out_btn"):
-                st.session_state["finoob_trigger_logout"] = True
-                st.rerun()
+            sb_c1, sb_c2 = st.columns(2)
+            with sb_c1:
+                if st.button(
+                    "Sync",
+                    icon=":material/sync:",
+                    use_container_width=True,
+                    help=i18n.t("sidebar.drive_sync_now"),
+                    key="sidebar_drive_sync_btn",
+                ):
+                    with st.spinner(i18n.t("sidebar.drive_syncing")):
+                        ok, msg = storage_backend.sync_after_write(reason="manual_drive_sync", background=False)
+                    if ok:
+                        st.toast(msg, icon=":material/cloud_done:")
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            with sb_c2:
+                if st.button(
+                    i18n.t("sidebar.sign_out"),
+                    icon=":material/logout:",
+                    use_container_width=True,
+                    key="sidebar_sign_out_btn",
+                ):
+                    st.session_state["finoob_trigger_logout"] = True
+                    st.rerun()
 
-        display_title(config.ENV)
+        if header_title:
+            render_page_header(header_title, subtitle=subtitle)
         google_auth.render_conflict_banner_if_needed()
         return
 
     with st.sidebar:
         st.divider()
         env_options = ["dev", "prod"]
-        env_labels = {"dev": "🟢 Dev (`finoob_dev.duckdb`)", "prod": "🔴 Production"}
-        selected_env = st.radio(
+        env_labels = {"dev": "Dev", "prod": "Production"}
+        selected_env = st.segmented_control(
             "Environment",
             options=env_options,
-            index=env_options.index(current_env),
+            default=current_env if current_env in env_options else "prod",
             format_func=lambda e: env_labels.get(e, e),
-            horizontal=True,
-            help="Switch between the isolated `finoob_dev.duckdb` sandbox and live `finoob.duckdb` production database.",
-        )
+            help="Switch between the isolated `finoob_dev.duckdb` sandbox and live `finoob.duckdb` database.",
+            key="sidebar_env_seg",
+        ) or current_env
         if selected_env != current_env:
             config.set_environment(selected_env)
             st.cache_data.clear()
@@ -350,12 +620,13 @@ def init_page(page_title_suffix=None):
                 "status_message",
             ):
                 st.session_state.pop(k, None)
-            st.toast(f"Switched to {env_labels[selected_env]}", icon="🔀")
+            st.toast(f"Switched to {env_labels[selected_env]}", icon=":material/swap_horiz:")
             st.rerun()
 
         if config.ENV == "dev":
             if st.button(
-                "🔄 Reset Dev from Prod",
+                "Reset Dev from Prod",
+                icon=":material/refresh:",
                 use_container_width=True,
                 help="Copies `finoob.duckdb` into `finoob_dev.duckdb` in ~2 ms so your sandbox matches production.",
             ):
@@ -364,7 +635,7 @@ def init_page(page_title_suffix=None):
                 st.cache_data.clear()
                 st.session_state.pop("dashboard_analytics_bundle", None)
                 if ok:
-                    st.toast(f"✅ {msg}", icon="🎉")
+                    st.toast(msg, icon=":material/check_circle:")
                     st.rerun()
                 else:
                     st.sidebar.error(f"Failed to sync dev sandbox: {msg}")
@@ -375,7 +646,7 @@ def init_page(page_title_suffix=None):
         bq_target_desc = "`finoob.dev.*`" if config.ENV == "dev" else "`finoob.<schema>.*`"
         gcs_target_desc = "`finoob_dev_latest.duckdb`" if config.ENV == "dev" else "`finoob_latest.duckdb`"
 
-        with st.expander(f"☁️ {env_upper} Cloud Backup (→ GCS & BQ)", expanded=False):
+        with st.expander(f"{env_upper} Cloud Backup", icon=":material/cloud_upload:", expanded=False):
             raw_reason = str(sync_info.get("reason", "auto"))
             friendly_reasons = {
                 "insert_transactions": "New transactions saved",
@@ -439,7 +710,10 @@ def init_page(page_title_suffix=None):
                     st.error(msg)
 
     # 3. Visual Header
-    display_title(config.ENV)
+    if header_title:
+        render_page_header(header_title, subtitle=subtitle)
+    else:
+        display_title(config.ENV)
 
 def get_keywords_editor_config():
     """Returns the config for the Keywords Management editor."""
@@ -822,7 +1096,7 @@ def render_stock_price_card(stock_info, avg_cost_eur=None):
                             },
                         }
                     )
-                st.vega_lite_chart(
+                render_vega_chart(
                     spec={"height": 220, "view": {"stroke": "transparent"}, "layer": layers},
                     use_container_width=True,
                 )
@@ -926,7 +1200,7 @@ def render_stock_attribution_chart(monthly_attribution_df: pd.DataFrame):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_stock_runway_by_grant_chart(upcoming_runway_df: pd.DataFrame):
@@ -968,7 +1242,7 @@ def render_stock_runway_by_grant_chart(upcoming_runway_df: pd.DataFrame):
             ],
         },
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_stock_grants_and_annual_tables(grants_df: pd.DataFrame, annual_df: pd.DataFrame, schedule_df: pd.DataFrame | None = None):
@@ -1387,7 +1661,7 @@ def render_net_worth_chart(nw_df):
         ],
     }
 
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def get_loans_editor_config():
@@ -1795,7 +2069,7 @@ def render_monthly_spend_bucket_chart(bucket_df, exclude_capital_lending=True):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_category_ranking_chart_and_table(cat_df):
@@ -1875,7 +2149,7 @@ def render_category_ranking_chart_and_table(cat_df):
             }
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
     st.dataframe(
         cat_df,
@@ -2047,7 +2321,7 @@ def render_income_vs_spend_chart(monthly_df):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_yearly_scorecard_table(yearly_df):
@@ -2273,7 +2547,7 @@ def render_net_worth_projection_chart(proj_df):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_household_split_tab(split_data):
@@ -2333,7 +2607,7 @@ def render_household_split_tab(split_data):
             m_work = monthly_owner_df.copy()
             m_work["month_label"] = pd.to_datetime(m_work["month"] + "-01").dt.strftime("%b %Y")
             m_work["month_sort"] = m_work["month"].str.replace("-", "").astype(int)
-            st.vega_lite_chart(
+            render_vega_chart(
                 spec={
                     "height": 320,
                     "view": {"stroke": "transparent"},
@@ -2395,7 +2669,7 @@ def render_household_split_tab(split_data):
                     }
                 )
         if share_rows:
-            st.vega_lite_chart(
+            render_vega_chart(
                 spec={
                     "height": 320,
                     "view": {"stroke": "transparent"},
@@ -2715,7 +2989,7 @@ def render_pension_growth_chart(monthly_df: pd.DataFrame):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_pension_nav_chart(monthly_df: pd.DataFrame, fund_switches: list | None = None):
@@ -2820,7 +3094,7 @@ def render_pension_nav_chart(monthly_df: pd.DataFrame, fund_switches: list | Non
                 }
             )
 
-    st.vega_lite_chart(
+    render_vega_chart(
         spec={"height": 340, "view": {"stroke": "transparent"}, "layer": layers},
         use_container_width=True,
     )
@@ -3001,7 +3275,7 @@ def render_pension_projection_chart(proj_df: pd.DataFrame):
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 
@@ -3183,7 +3457,7 @@ def render_mortgage_balance_comparison_chart(
             },
         ],
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_mortgage_annual_split_chart(annual_df: pd.DataFrame):
@@ -3249,7 +3523,7 @@ def render_mortgage_annual_split_chart(annual_df: pd.DataFrame):
             ],
         },
     }
-    st.vega_lite_chart(spec=spec, use_container_width=True)
+    render_vega_chart(spec=spec, use_container_width=True)
 
 
 def render_mortgage_milestones_and_schedules(

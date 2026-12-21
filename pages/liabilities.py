@@ -15,8 +15,7 @@ if "_liabilities_modules_reloaded_v3" not in st.session_state:
     importlib.reload(ui)
     st.session_state["_liabilities_modules_reloaded_v3"] = True
 
-ui.init_page("Liabilities")
-st.title("📉 Liabilities")
+ui.init_page("Liabilities", header_title="Liabilities & Mortgage")
 
 if st.session_state.get("liabilities_save_banner"):
     st.success(st.session_state.pop("liabilities_save_banner"))

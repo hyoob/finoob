@@ -10,10 +10,8 @@ from backend.services import (
     rules_service,
 )
 
-ui.init_page("Categories & Backfill")
+ui.init_page("Categories & Rules", header_title=i18n.t("page.rules.title"))
 categories, category_options, account_map, table_id = app_service.load_global_context()
-
-st.title(i18n.t("page.rules.title"))
 
 # Persistent toast / status notifications
 if "pending_success" in st.session_state:

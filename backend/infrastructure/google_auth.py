@@ -505,38 +505,47 @@ def _render_login_screen(error_msg: str | None = None) -> None:
     import ui
 
     st.set_page_config(layout="centered", page_title="Finoob", page_icon=ui.get_page_icon())
-    lang_col1, lang_col2 = st.columns([4, 1.3])
-    with lang_col2:
-        chosen = st.radio(
-            "Language",
-            options=["fr", "en"],
-            index=0 if i18n.get_language() == "fr" else 1,
-            format_func=lambda c: "🇫🇷 FR" if c == "fr" else "🇬🇧 EN",
-            horizontal=True,
-            label_visibility="collapsed",
-            key="login_lang_toggle",
-        )
-        i18n.set_language(chosen)
+    ui.inject_brand_css()
 
-    ui.render_brand_header(i18n.t("auth.title"))
-    st.markdown(i18n.t("auth.subtitle"))
-    st.info(i18n.t("auth.privacy_note"))
+    _, center_col, _ = st.columns([0.5, 3.0, 0.5])
+    with center_col:
+        with st.container(border=True):
+            top_l, top_r = st.columns([3.0, 1.2])
+            with top_l:
+                ui.render_brand_header(i18n.t("auth.title"))
+            with top_r:
+                cur = i18n.get_language()
+                chosen = st.segmented_control(
+                    "Language",
+                    options=["fr", "en"],
+                    default=cur if cur in ("fr", "en") else "fr",
+                    format_func=lambda c: "FR" if c == "fr" else "EN",
+                    label_visibility="collapsed",
+                    key="login_lang_toggle",
+                ) or cur
+                if chosen != cur:
+                    i18n.set_language(chosen)
+                    st.rerun()
 
-    if error_msg:
-        st.error(error_msg)
+            st.caption(i18n.t("auth.subtitle"))
+            st.info(i18n.t("auth.privacy_note"), icon=":material/lock:")
 
-    cfg = _get_oauth_config()
-    if not cfg["client_id"] or not cfg["client_secret"]:
-        st.error("Google OAuth client credentials are not configured on this server.")
-        return
+            if error_msg:
+                st.error(error_msg, icon=":material/error:")
 
-    login_url = build_google_login_url()
-    st.link_button(
-        f"🔐 {i18n.t('auth.sign_in_btn')}",
-        url=login_url,
-        type="primary",
-        use_container_width=True,
-    )
+            cfg = _get_oauth_config()
+            if not cfg["client_id"] or not cfg["client_secret"]:
+                st.error("Google OAuth client credentials are not configured on this server.")
+                return
+
+            login_url = build_google_login_url()
+            st.link_button(
+                i18n.t("auth.sign_in_btn"),
+                url=login_url,
+                type="primary",
+                icon=":material/login:",
+                use_container_width=True,
+            )
 
 
 def flush_pending_cookie() -> None:
@@ -574,30 +583,41 @@ def _render_first_time_setup(sess: FamilySession) -> None:
     import ui
 
     st.set_page_config(layout="centered", page_title="Finoob", page_icon=ui.get_page_icon())
+    ui.inject_brand_css()
     flush_pending_cookie()
-    ui.render_brand_header(i18n.t("auth.first_time_title"))
-    st.caption(f"👤 {sess.display_name or sess.email}")
-    st.markdown(i18n.t("auth.first_time_desc"))
 
-    chosen_lang = st.radio(
-        "Language / Langue",
-        options=["fr", "en"],
-        index=0 if i18n.get_language() == "fr" else 1,
-        format_func=lambda c: "🇫🇷 Français (Catégories en français)" if c == "fr" else "🇬🇧 English (English categories)",
-        key="first_time_lang_choice",
-    )
-    i18n.set_language(chosen_lang)
+    _, center_col, _ = st.columns([0.4, 3.2, 0.4])
+    with center_col:
+        with st.container(border=True):
+            ui.render_brand_header(i18n.t("auth.first_time_title"))
+            st.caption(f"{sess.display_name or sess.email}")
+            st.markdown(i18n.t("auth.first_time_desc"))
 
-    if st.button(i18n.t("auth.create_db_btn"), type="primary", use_container_width=True):
-        with st.spinner("Creating your private database in Google Drive..."):
-            duckdb_schema.init_empty_db(sess.db_path, language=chosen_lang)
-            ok, msg = sync_session_to_drive(sess, reason="initial_setup", background=False, force_overwrite=True)
-        if ok:
-            sess.needs_initial_setup = False
-            st.cache_data.clear()
-            st.rerun()
-        else:
-            st.error(f"Could not upload initial database to Google Drive: {msg}")
+            chosen_lang = st.segmented_control(
+                "Language / Langue",
+                options=["fr", "en"],
+                default=i18n.get_language() if i18n.get_language() in ("fr", "en") else "fr",
+                format_func=lambda c: "Français" if c == "fr" else "English",
+                key="first_time_lang_choice",
+            ) or "fr"
+            i18n.set_language(chosen_lang)
+
+            st.write("")
+            if st.button(
+                i18n.t("auth.create_db_btn"),
+                type="primary",
+                icon=":material/arrow_forward:",
+                use_container_width=True,
+            ):
+                with st.spinner("Creating your private database in Google Drive..."):
+                    duckdb_schema.init_empty_db(sess.db_path, language=chosen_lang)
+                    ok, msg = sync_session_to_drive(sess, reason="initial_setup", background=False, force_overwrite=True)
+                if ok:
+                    sess.needs_initial_setup = False
+                    st.cache_data.clear()
+                    st.rerun()
+                else:
+                    st.error(f"Could not upload initial database to Google Drive: {msg}")
 
 
 def ensure_authenticated_family_session() -> bool:

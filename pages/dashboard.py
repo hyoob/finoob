@@ -17,7 +17,7 @@ if "_dashboard_modules_reloaded_v8" not in st.session_state:
     st.session_state.pop("dashboard_analytics_bundle", None)
     st.session_state["_dashboard_modules_reloaded_v8"] = True
 
-ui.init_page("Dashboard")
+ui.init_page("Dashboard", header_title=i18n.t("page.dashboard.title"))
 
 # Forward Enable Banking OAuth callback (?code=...) on root '/' directly to Import & Sync
 # (ignore Google OAuth callbacks whose state starts with 'gauth:')
@@ -25,8 +25,6 @@ if st.query_params.get("code") and not str(st.query_params.get("state") or "").s
     st.session_state["eb_pending_oauth_code"] = str(st.query_params.get("code")).strip()
     st.query_params.clear()
     st.switch_page("pages/import_sync.py")
-
-st.title(i18n.t("page.dashboard.title"))
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -87,13 +85,13 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
 
     sub_c1, sub_c2 = st.columns([1.0, 1.1])
     with sub_c1:
-        st.markdown(f"**Subcategories (`label`) in `{chosen_cat}`**")
+        st.markdown(f"**By Subcategory — {chosen_cat}**")
         st.dataframe(
             labels_df,
             use_container_width=True,
             hide_index=True,
             column_config={
-                "label": st.column_config.TextColumn("Label / Subcategory"),
+                "label": st.column_config.TextColumn("Subcategory"),
                 "net_spend": st.column_config.NumberColumn("Net Spend (€)", format="euro", step=0.01),
                 "gross_spend": st.column_config.NumberColumn("Gross (€)", format="euro", step=0.01),
                 "reimbursed_offset": st.column_config.NumberColumn("Reimbursed (€)", format="euro", step=0.01),
@@ -103,13 +101,13 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
             },
         )
     with sub_c2:
-        st.markdown(f"**Top Descriptions / Merchants in `{chosen_cat}`**")
+        st.markdown(f"**Top Merchants — {chosen_cat}**")
         st.dataframe(
             merchants_df,
             use_container_width=True,
             hide_index=True,
             column_config={
-                "description": st.column_config.TextColumn("Description / Merchant"),
+                "description": st.column_config.TextColumn("Merchant / Description"),
                 "net_spend": st.column_config.NumberColumn("Total (€)", format="euro", step=0.01),
                 "tx_count": st.column_config.NumberColumn("Count", format="localized", step=1),
                 "avg_ticket": st.column_config.NumberColumn("Avg Ticket (€)", format="euro", step=0.01),
@@ -124,7 +122,7 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
             | cat_tx_df["label"].str.lower().str.contains(q_str, na=False)
         ].copy()
 
-    with st.expander(f"📋 View Individual `{chosen_cat}` Transactions ({len(cat_tx_df)} rows)", expanded=False):
+    with st.expander(f"View Individual {chosen_cat} Transactions ({len(cat_tx_df)} rows)", expanded=False):
         st.dataframe(
             cat_tx_df,
             use_container_width=True,
@@ -133,7 +131,7 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
                 "date": st.column_config.DateColumn("Date", format="YYYY-MM-DD"),
                 "account_name": st.column_config.TextColumn("Account"),
                 "description": st.column_config.TextColumn("Description"),
-                "label": st.column_config.TextColumn("Label"),
+                "label": st.column_config.TextColumn("Subcategory"),
                 "debit": st.column_config.NumberColumn("Net Debit (€)", format="euro", step=0.01),
                 "gross_debit": st.column_config.NumberColumn("Gross Debit (€)", format="euro", step=0.01),
                 "reimbursed_offset": st.column_config.NumberColumn("Reimbursed (€)", format="euro", step=0.01),
@@ -144,16 +142,14 @@ def _render_category_drilldown_fragment(tx_df, avail_cats, shown_months):
 @st.fragment
 def _render_nw_chart_mode_fragment(filtered_nw_df):
     """Isolated fragment for switching Net Worth chart view mode in-place."""
-    nw_view_mode = st.radio(
+    nw_view_mode = st.segmented_control(
         "Chart View Mode",
-        options=[
-            "Full Net Worth (All Asset Classes)",
-            "Liquid & Market Wealth Only (Cash, Savings & Vested Stocks)",
-        ],
-        horizontal=True,
+        options=["Full Net Worth", "Liquid & Market Only"],
+        default="Full Net Worth",
+        label_visibility="collapsed",
         key="dash_nw_view_mode",
-    )
-    if nw_view_mode == "Liquid & Market Wealth Only (Cash, Savings & Vested Stocks)":
+    ) or "Full Net Worth"
+    if nw_view_mode == "Liquid & Market Only":
         liq_only_df = filtered_nw_df.copy()
         liq_only_df["home_equity"] = 0.0
         liq_only_df["pension"] = 0.0
@@ -199,7 +195,7 @@ def _render_wealth_bridge_fragment(nw_sources_df, shown_months):
         f"`{tot_change:+,.0f} €` (`{pct_change:+.1f}%`)**"
     )
 
-    st.vega_lite_chart(
+    ui.render_vega_chart(
         spec={
             "height": 260,
             "view": {"stroke": "transparent"},
@@ -211,8 +207,8 @@ def _render_wealth_bridge_fragment(nw_sources_df, shown_months):
                         "y": {"field": "driver", "type": "nominal", "sort": None, "title": None, "axis": {"labelLimit": 180}},
                         "x": {"field": "delta", "type": "quantitative", "title": "Net Worth Impact (€)", "axis": {"format": "+,.0f"}},
                         "color": {
-                            "condition": {"test": "datum.delta >= 0", "value": "#10b981"},
-                            "value": "#ef4444",
+                            "condition": {"test": "datum.delta >= 0", "value": "#16B882"},
+                            "value": "#EF4444",
                         },
                         "tooltip": [
                             {"field": "driver", "type": "nominal", "title": "Wealth Driver"},
@@ -436,27 +432,24 @@ stocks_df = bundle["stocks_df"]
 mortgage_schedule_df = bundle["mortgage_schedule_df"]
 
 if raw_monthly_df.empty:
-    from backend import i18n
-
-    st.subheader(i18n.t("onboarding.title"))
-    st.markdown(
-        f"{i18n.t('onboarding.step1')}\n\n"
-        f"{i18n.t('onboarding.step2')}\n\n"
-        f"{i18n.t('onboarding.step3')}"
-    )
-    ob_c1, ob_c2 = st.columns([1.2, 1.2])
-    with ob_c1:
-        if st.button(i18n.t("onboarding.cta_import"), type="primary", use_container_width=True):
-            st.switch_page("pages/import_sync.py")
-    if config.is_family_mode():
-        with ob_c2:
-            if st.button(i18n.t("onboarding.cta_settings"), use_container_width=True):
-                st.switch_page("pages/settings.py")
+    with st.container(border=True):
+        st.subheader(i18n.t("onboarding.title"))
+        st.markdown(
+            f"{i18n.t('onboarding.step1')}\n\n"
+            f"{i18n.t('onboarding.step2')}\n\n"
+            f"{i18n.t('onboarding.step3')}"
+        )
+        ob_c1, ob_c2 = st.columns([1.2, 1.2])
+        with ob_c1:
+            if st.button(i18n.t("onboarding.cta_import"), type="primary", icon=":material/sync:", use_container_width=True):
+                st.switch_page("pages/import_sync.py")
+        if config.is_family_mode():
+            with ob_c2:
+                if st.button(i18n.t("onboarding.cta_settings"), icon=":material/settings:", use_container_width=True):
+                    st.switch_page("pages/settings.py")
     st.stop()
 
-# --- Global Top Controls Bar ---
-ctrl_col1, ctrl_col2, ctrl_col3, ctrl_col4, ctrl_col5 = st.columns([1.25, 1.35, 1.15, 1.0, 1.15])
-
+# --- Global Top Controls Bar (compact card; custom pickers & owner filter only shown when relevant) ---
 available_months = raw_monthly_df["month"].dropna().astype(str).unique().tolist()
 available_years = sorted(raw_monthly_df["year"].dropna().unique().tolist(), reverse=True)
 current_ym = pd.Timestamp.now().strftime("%Y-%m")
@@ -473,62 +466,85 @@ if not all_tx_df.empty and "owner" in all_tx_df.columns:
     if "Joint" in present_o:
         owner_choices.append("Joint")
 
-with ctrl_col1:
-    period_preset = st.selectbox(
-        i18n.t("dash.time_horizon"),
-        options=[
-            "Last 12 Months",
-            "Last Closed Month",
-            "Current Month (MTD)",
-            "Last 3 Months",
-            "Last 6 Months",
-            "Last 24 Months",
-            "Year to Date (Current Year)",
-            "All History",
-            "Custom Month(s)",
-            "Custom Year(s)",
-        ],
-        format_func=lambda opt: i18n.t(f"dash.preset.{opt}"),
-        index=0,
-        key="dash_period_preset",
-    )
+has_multi_owners = len(owner_choices) > 2
 
-with ctrl_col2:
-    selected_months = st.multiselect(
-        i18n.t("dash.select_months"),
-        options=available_months,
-        default=default_single_month,
-        disabled=(period_preset != "Custom Month(s)"),
-        key="dash_selected_months",
-    )
+with st.container(border=True):
+    _cur_preset = st.session_state.get("dash_period_preset", "Last 12 Months")
+    _show_custom_m = _cur_preset == "Custom Month(s)"
+    _show_custom_y = _cur_preset == "Custom Year(s)"
 
-with ctrl_col3:
-    selected_years = st.multiselect(
-        i18n.t("dash.select_years"),
-        options=available_years,
-        default=available_years[:2] if len(available_years) >= 2 else available_years,
-        disabled=(period_preset != "Custom Year(s)"),
-        key="dash_selected_years",
-    )
+    _weights = [1.35]
+    if _show_custom_m or _show_custom_y:
+        _weights.append(1.5)
+    if has_multi_owners:
+        _weights.append(1.1)
+    _weights.append(1.25)
 
-with ctrl_col4:
-    selected_owner = st.selectbox(
-        i18n.t("dash.account_owner"),
-        options=owner_choices,
-        format_func=lambda o: i18n.t("dash.all_household") if o == "All" else o,
-        index=0,
-        help="Filter cash-flow, spending, and income tabs by bank account owner.",
-        key="dash_owner_filter",
-    )
+    _cols = st.columns(_weights)
+    _ci = 0
+    with _cols[_ci]:
+        period_preset = st.selectbox(
+            i18n.t("dash.time_horizon"),
+            options=[
+                "Last 12 Months",
+                "Last Closed Month",
+                "Current Month (MTD)",
+                "Last 3 Months",
+                "Last 6 Months",
+                "Last 24 Months",
+                "Year to Date (Current Year)",
+                "All History",
+                "Custom Month(s)",
+                "Custom Year(s)",
+            ],
+            format_func=lambda opt: i18n.t(f"dash.preset.{opt}"),
+            index=0,
+            key="dash_period_preset",
+        )
+    _ci += 1
 
-with ctrl_col5:
-    st.write("")
-    exclude_capital = st.toggle(
-        i18n.t("dash.exclude_capital"),
-        value=True,
-        help=i18n.t("dash.exclude_capital_help"),
-        key="dash_exclude_capital",
-    )
+    selected_months = default_single_month
+    selected_years = available_years[:2] if len(available_years) >= 2 else available_years
+    if _show_custom_m or _show_custom_y:
+        with _cols[_ci]:
+            if period_preset == "Custom Month(s)":
+                selected_months = st.multiselect(
+                    i18n.t("dash.select_months"),
+                    options=available_months,
+                    default=default_single_month,
+                    key="dash_selected_months",
+                )
+            elif period_preset == "Custom Year(s)":
+                selected_years = st.multiselect(
+                    i18n.t("dash.select_years"),
+                    options=available_years,
+                    default=available_years[:2] if len(available_years) >= 2 else available_years,
+                    key="dash_selected_years",
+                )
+        _ci += 1
+
+    if has_multi_owners:
+        with _cols[_ci]:
+            selected_owner = st.selectbox(
+                i18n.t("dash.account_owner"),
+                options=owner_choices,
+                format_func=lambda o: i18n.t("dash.all_household") if o == "All" else o,
+                index=0,
+                help="Filter cash-flow, spending, and income tabs by bank account owner.",
+                key="dash_owner_filter",
+            )
+        _ci += 1
+    else:
+        selected_owner = "All"
+
+    with _cols[_ci]:
+        st.write("")
+        exclude_capital = st.toggle(
+            i18n.t("dash.exclude_capital"),
+            value=True,
+            help=i18n.t("dash.exclude_capital_help"),
+            key="dash_exclude_capital",
+        )
 
 # --- Apply Global Filters ---
 tx_df = (
@@ -578,17 +594,30 @@ pulse_metrics = dashboard_logic.calculate_executive_pulse_metrics(
     owner_filter=selected_owner,
 )
 
-# --- 6 Analytical Pillar Tabs ---
-tab_pulse, tab_spend, tab_income, tab_split, tab_wealth, tab_future = st.tabs(
-    [
-        i18n.t("dash.tab.pulse"),
-        i18n.t("dash.tab.spend"),
-        i18n.t("dash.tab.income"),
-        i18n.t("dash.tab.split"),
-        i18n.t("dash.tab.wealth"),
-        i18n.t("dash.tab.future"),
-    ]
-)
+# --- Analytical Pillar Tabs (auto-hide Household Split when only 1 owner exists) ---
+_dash_tab_labels = [
+    i18n.t("dash.tab.pulse"),
+    i18n.t("dash.tab.spend"),
+    i18n.t("dash.tab.income"),
+]
+if has_multi_owners:
+    _dash_tab_labels.append(i18n.t("dash.tab.split"))
+_dash_tab_labels.extend([
+    i18n.t("dash.tab.wealth"),
+    i18n.t("dash.tab.future"),
+])
+_dash_tabs = st.tabs(_dash_tab_labels)
+tab_pulse = _dash_tabs[0]
+tab_spend = _dash_tabs[1]
+tab_income = _dash_tabs[2]
+if has_multi_owners:
+    tab_split = _dash_tabs[3]
+    tab_wealth = _dash_tabs[4]
+    tab_future = _dash_tabs[5]
+else:
+    tab_split = None
+    tab_wealth = _dash_tabs[3]
+    tab_future = _dash_tabs[4]
 
 # ==============================================================================
 # TAB 1: EXECUTIVE PULSE ("Where do I stand right now?")
@@ -597,80 +626,85 @@ with tab_pulse:
     ui.render_executive_pulse_cards(pulse_metrics, period_kpis)
     ui.render_hygiene_alerts_banner(pulse_metrics)
 
-    st.divider()
+    st.write("")
     p_col1, p_col2 = st.columns([1.15, 1.0])
     with p_col1:
-        st.subheader(i18n.t("dash.sec.nw_evolution"))
-        ui.render_net_worth_chart(filtered_nw_df)
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.nw_evolution"))
+            ui.render_net_worth_chart(filtered_nw_df)
     with p_col2:
-        st.subheader(i18n.t("dash.sec.inc_vs_spend"))
-        ui.render_income_vs_spend_chart(filtered_df)
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.inc_vs_spend"))
+            ui.render_income_vs_spend_chart(filtered_df)
 
-    st.divider()
+    st.write("")
     rec_col1, rec_col2 = st.columns([1.1, 1.0])
     with rec_col1:
-        st.subheader(i18n.t("dash.sec.top_cats", n=len(shown_months)))
-        top_cats_pulse = dashboard_logic.build_category_ranking_df(
-            tx_df=tx_df,
-            full_tx_df=tx_df,
-            shown_months=shown_months,
-            exclude_capital_lending=exclude_capital,
-        )
-        if not top_cats_pulse.empty:
-            st.dataframe(
-                top_cats_pulse.head(10)[
-                    ["category", "spend_bucket", "net_spend", "monthly_avg", "trailing_12m_avg", "vs_12m_pct", "share_pct"]
-                ],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "category": st.column_config.TextColumn("Category"),
-                    "spend_bucket": st.column_config.TextColumn("Bucket"),
-                    "net_spend": st.column_config.NumberColumn("Total (€)", format="euro", step=1),
-                    "monthly_avg": st.column_config.NumberColumn("Avg/mo", format="euro", step=1),
-                    "trailing_12m_avg": st.column_config.NumberColumn("12M Avg/mo", format="euro", step=1),
-                    "vs_12m_pct": st.column_config.NumberColumn("vs 12M", format="%+.1f%%"),
-                    "share_pct": st.column_config.ProgressColumn("Share", format="%.1f%%", min_value=0, max_value=100),
-                },
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.top_cats", n=len(shown_months)))
+            top_cats_pulse = dashboard_logic.build_category_ranking_df(
+                tx_df=tx_df,
+                full_tx_df=tx_df,
+                shown_months=shown_months,
+                exclude_capital_lending=exclude_capital,
             )
+            if not top_cats_pulse.empty:
+                st.dataframe(
+                    top_cats_pulse.head(10)[
+                        ["category", "spend_bucket", "net_spend", "monthly_avg", "trailing_12m_avg", "vs_12m_pct", "share_pct"]
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "category": st.column_config.TextColumn("Category"),
+                        "spend_bucket": st.column_config.TextColumn("Bucket"),
+                        "net_spend": st.column_config.NumberColumn("Total (€)", format="euro", step=1),
+                        "monthly_avg": st.column_config.NumberColumn("Avg/mo", format="euro", step=1),
+                        "trailing_12m_avg": st.column_config.NumberColumn("12M Avg/mo", format="euro", step=1),
+                        "vs_12m_pct": st.column_config.NumberColumn("vs 12M", format="%+.1f%%"),
+                        "share_pct": st.column_config.ProgressColumn("Share", format="%.1f%%", min_value=0, max_value=100),
+                    },
+                )
     with rec_col2:
-        st.subheader(i18n.t("dash.sec.recent_exp"))
-        if not tx_df.empty:
-            max_dt = tx_df["date"].max()
-            cutoff_60d = max_dt - pd.Timedelta(days=60) if pd.notna(max_dt) else pd.Timestamp.now() - pd.Timedelta(days=60)
-            recent_exp = tx_df[
-                (~tx_df["is_internal"])
-                & (tx_df["debit"] > 0)
-                & (tx_df["date"] >= cutoff_60d)
-            ].copy()
-            if exclude_capital:
-                recent_exp = recent_exp[~recent_exp["is_capital_expense"]]
-            recent_exp = recent_exp.sort_values("debit", ascending=False).head(10)
-            st.dataframe(
-                recent_exp[["date", "category", "label", "description", "debit", "account_name"]],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "date": st.column_config.DateColumn("Date", format="YYYY-MM-DD", width="small"),
-                    "category": st.column_config.TextColumn("Category", width="small"),
-                    "label": st.column_config.TextColumn("Label", width="small"),
-                    "description": st.column_config.TextColumn("Description", width="medium"),
-                    "debit": st.column_config.NumberColumn("Amount (€)", format="euro", step=0.01, width="small"),
-                    "account_name": st.column_config.TextColumn("Account", width="small"),
-                },
-            )
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.recent_exp"))
+            if not tx_df.empty:
+                max_dt = tx_df["date"].max()
+                cutoff_60d = max_dt - pd.Timedelta(days=60) if pd.notna(max_dt) else pd.Timestamp.now() - pd.Timedelta(days=60)
+                recent_exp = tx_df[
+                    (~tx_df["is_internal"])
+                    & (tx_df["debit"] > 0)
+                    & (tx_df["date"] >= cutoff_60d)
+                ].copy()
+                if exclude_capital:
+                    recent_exp = recent_exp[~recent_exp["is_capital_expense"]]
+                recent_exp = recent_exp.sort_values("debit", ascending=False).head(10)
+                st.dataframe(
+                    recent_exp[["date", "category", "label", "description", "debit", "account_name"]],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "date": st.column_config.DateColumn("Date", format="YYYY-MM-DD", width="small"),
+                        "category": st.column_config.TextColumn("Category", width="small"),
+                        "label": st.column_config.TextColumn("Label", width="small"),
+                        "description": st.column_config.TextColumn("Description", width="medium"),
+                        "debit": st.column_config.NumberColumn("Amount (€)", format="euro", step=0.01, width="small"),
+                        "account_name": st.column_config.TextColumn("Account", width="small"),
+                    },
+                )
 
-    st.divider()
+    st.write("")
     mode_label = (
         "Core Operating Spend (excluding Capital & Lending outflows)"
         if exclude_capital
         else "Gross Spend (including Capital & Lending outflows)"
     )
-    st.subheader(
-        i18n.t("dash.sec.monthly_perf"),
-        help=f"Displaying {mode_label}. Internal self-transfers and Reimbursement rows are always excluded.",
-    )
-    ui.render_monthly_stats_table(filtered_df)
+    with st.container(border=True):
+        st.subheader(
+            i18n.t("dash.sec.monthly_perf"),
+            help=f"Displaying {mode_label}. Internal self-transfers and Reimbursement rows are always excluded.",
+        )
+        ui.render_monthly_stats_table(filtered_df)
 
     if not tx_df.empty:
         cap_period_df = tx_df[
@@ -751,24 +785,29 @@ with tab_spend:
             delta_color="off",
         )
 
-    st.subheader(i18n.t("dash.sec.spend_bucket"))
-    ui.render_monthly_spend_bucket_chart(bucket_df, exclude_capital_lending=exclude_capital)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.spend_bucket"))
+        ui.render_monthly_spend_bucket_chart(bucket_df, exclude_capital_lending=exclude_capital)
 
-    st.divider()
-    st.subheader(i18n.t("dash.sec.cat_ranking"))
-    ui.render_category_ranking_chart_and_table(cat_rank_df)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.cat_ranking"))
+        ui.render_category_ranking_chart_and_table(cat_rank_df)
 
-    st.divider()
-    st.subheader(i18n.t("dash.sec.heatmap"))
-    heatmap_df, heat_gran = dashboard_logic.build_category_heatmap_df(
-        tx_df, shown_months=shown_months, exclude_capital_lending=exclude_capital
-    )
-    ui.render_category_heatmap(heatmap_df, granularity=heat_gran)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.heatmap"))
+        heatmap_df, heat_gran = dashboard_logic.build_category_heatmap_df(
+            tx_df, shown_months=shown_months, exclude_capital_lending=exclude_capital
+        )
+        ui.render_category_heatmap(heatmap_df, granularity=heat_gran)
 
-    st.divider()
-    st.subheader(i18n.t("dash.sec.drilldown"))
-    avail_cats = cat_rank_df["category"].tolist() if not cat_rank_df.empty else []
-    _render_category_drilldown_fragment(tx_df, avail_cats, shown_months)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.drilldown"))
+        avail_cats = cat_rank_df["category"].tolist() if not cat_rank_df.empty else []
+        _render_category_drilldown_fragment(tx_df, avail_cats, shown_months)
 
 
 # ==============================================================================
@@ -785,66 +824,71 @@ with tab_income:
         yearly_rows, tx_df=tx_df, exclude_capital_lending=exclude_capital, owner_filter=selected_owner
     )
 
-    st.subheader(i18n.t("dash.sec.income_monthly"))
-    ui.render_income_vs_spend_chart(filtered_df)
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.income_monthly"))
+        ui.render_income_vs_spend_chart(filtered_df)
 
-    st.divider()
+    st.write("")
     ic_col1, ic_col2 = st.columns([1.05, 1.0])
     with ic_col1:
-        st.subheader(i18n.t("dash.sec.income_sources"))
-        if not inc_sources_df.empty:
-            st.dataframe(
-                inc_sources_df,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "category": st.column_config.TextColumn("Income Category"),
-                    "total_income": st.column_config.NumberColumn("Total Income (€)", format="euro", step=1),
-                    "monthly_avg": st.column_config.NumberColumn("Monthly Avg (€/mo)", format="euro", step=1),
-                    "share_pct": st.column_config.ProgressColumn("Share of Income", format="%.1f%%", min_value=0, max_value=100),
-                    "tx_count": st.column_config.NumberColumn("Tx Count", format="localized", step=1),
-                },
-            )
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.income_sources"))
+            if not inc_sources_df.empty:
+                st.dataframe(
+                    inc_sources_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "category": st.column_config.TextColumn("Income Category"),
+                        "total_income": st.column_config.NumberColumn("Total Income (€)", format="euro", step=1),
+                        "monthly_avg": st.column_config.NumberColumn("Monthly Avg (€/mo)", format="euro", step=1),
+                        "share_pct": st.column_config.ProgressColumn("Share of Income", format="%.1f%%", min_value=0, max_value=100),
+                        "tx_count": st.column_config.NumberColumn("Tx Count", format="localized", step=1),
+                    },
+                )
     with ic_col2:
-        st.subheader(i18n.t("dash.sec.cash_alloc"))
-        if not alloc_df.empty:
-            st.dataframe(
-                alloc_df[["step", "type", "amount", "share_of_income_pct"]],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "step": st.column_config.TextColumn("Allocation Step"),
-                    "type": st.column_config.TextColumn("Flow Type"),
-                    "amount": st.column_config.NumberColumn("Amount (€)", format="euro", step=1),
-                    "share_of_income_pct": st.column_config.ProgressColumn(
-                        "% of Total Income",
-                        format="%.1f%%",
-                        min_value=0.0,
-                        max_value=100.0,
-                    ),
-                },
-            )
+        with st.container(border=True):
+            st.subheader(i18n.t("dash.sec.cash_alloc"))
+            if not alloc_df.empty:
+                st.dataframe(
+                    alloc_df[["step", "type", "amount", "share_of_income_pct"]],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "step": st.column_config.TextColumn("Allocation Step"),
+                        "type": st.column_config.TextColumn("Flow Type"),
+                        "amount": st.column_config.NumberColumn("Amount (€)", format="euro", step=1),
+                        "share_of_income_pct": st.column_config.ProgressColumn(
+                            "% of Total Income",
+                            format="%.1f%%",
+                            min_value=0.0,
+                            max_value=100.0,
+                        ),
+                    },
+                )
 
-    st.divider()
-    st.subheader(
-        i18n.t("dash.sec.annual_scorecard"),
-        help=i18n.t("dash.exclude_capital_help"),
-    )
-    ui.render_yearly_scorecard_table(yearly_df)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(
+            i18n.t("dash.sec.annual_scorecard"),
+            help=i18n.t("dash.exclude_capital_help"),
+        )
+        ui.render_yearly_scorecard_table(yearly_df)
 
 
 # ==============================================================================
 # TAB 4: HOUSEHOLD & OWNER CONTRIBUTION SPLIT ("Who contributes how much?")
 # ==============================================================================
-with tab_split:
-    split_data = dashboard_logic.build_household_split_analytics(
-        tx_df=all_tx_df,
-        accounts_df=accounts_df,
-        nw_sources_df=nw_sources_df,
-        shown_months=shown_months,
-        exclude_capital_lending=exclude_capital,
-    )
-    ui.render_household_split_tab(split_data)
+if tab_split is not None:
+    with tab_split:
+        split_data = dashboard_logic.build_household_split_analytics(
+            tx_df=all_tx_df,
+            accounts_df=accounts_df,
+            nw_sources_df=nw_sources_df,
+            shown_months=shown_months,
+            exclude_capital_lending=exclude_capital,
+        )
+        ui.render_household_split_tab(split_data)
 
 
 # ==============================================================================
@@ -871,7 +915,7 @@ with tab_wealth:
             f"{bs_health['ltv_pct']:.1f}%",
             delta=f"Debt-to-Assets: {bs_health['debt_to_assets_pct']:.1f}%",
             delta_color="off",
-            help="Mortgage balance divided by gross property valuation (€450k).",
+            help="Mortgage balance divided by gross property valuation.",
         )
         w4.metric(
             "Liquid & Market Share",
@@ -881,44 +925,48 @@ with tab_wealth:
             help="Percentage of Total Net Worth held in Tier 1 (Cash & Savings) + Tier 2 (Vested Stocks).",
         )
 
-    st.divider()
-    st.subheader("📈 Net Worth Evolution by Asset Class")
-    _render_nw_chart_mode_fragment(filtered_nw_df)
+    st.write("")
+    with st.container(border=True):
+        st.subheader("Net Worth Evolution by Asset Class")
+        _render_nw_chart_mode_fragment(filtered_nw_df)
 
     if bs_health:
-        st.divider()
+        st.write("")
         bs_col1, bs_col2 = st.columns([1.0, 1.25])
         with bs_col1:
-            st.subheader("💧 Liquidity Tier Breakdown")
-            st.dataframe(
-                bs_health["tiers_df"],
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "tier": st.column_config.TextColumn("Liquidity Tier"),
-                    "amount": st.column_config.NumberColumn("Balance (€)", format="euro", step=1),
-                    "share_pct": st.column_config.ProgressColumn("Share of Net Worth", format="%.1f%%", min_value=0, max_value=100),
-                },
-            )
+            with st.container(border=True):
+                st.subheader("Liquidity Tier Breakdown")
+                st.dataframe(
+                    bs_health["tiers_df"],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "tier": st.column_config.TextColumn("Liquidity Tier"),
+                        "amount": st.column_config.NumberColumn("Balance (€)", format="euro", step=1),
+                        "share_pct": st.column_config.ProgressColumn("Share of Net Worth", format="%.1f%%", min_value=0, max_value=100),
+                    },
+                )
         with bs_col2:
-            st.subheader(f"🏛️ Latest Balance Sheet by Source ({bs_health['latest_month']})")
-            st.dataframe(
-                bs_health["sources_df"][["wealth_source", "wealth_category", "liquidity_tier", "closing_balance", "share_of_nw_pct"]],
-                use_container_width=True,
-                hide_index=True,
-                height=360,
-                column_config={
-                    "wealth_source": st.column_config.TextColumn("Account / Asset"),
-                    "wealth_category": st.column_config.TextColumn("Category"),
-                    "liquidity_tier": st.column_config.TextColumn("Tier"),
-                    "closing_balance": st.column_config.NumberColumn("Balance (€)", format="euro", step=1),
-                    "share_of_nw_pct": st.column_config.NumberColumn("% of NW", format="%.1f%%"),
-                },
-            )
+            with st.container(border=True):
+                st.subheader(f"Balance Sheet by Source ({bs_health['latest_month']})")
+                st.dataframe(
+                    bs_health["sources_df"][["wealth_source", "wealth_category", "liquidity_tier", "closing_balance", "share_of_nw_pct"]],
+                    use_container_width=True,
+                    hide_index=True,
+                    height=360,
+                    column_config={
+                        "wealth_source": st.column_config.TextColumn("Account / Asset"),
+                        "wealth_category": st.column_config.TextColumn("Category"),
+                        "liquidity_tier": st.column_config.TextColumn("Tier"),
+                        "closing_balance": st.column_config.NumberColumn("Balance (€)", format="euro", step=1),
+                        "share_of_nw_pct": st.column_config.NumberColumn("% of NW", format="%.1f%%"),
+                    },
+                )
 
-    st.divider()
-    st.subheader(i18n.t("dash.sec.wealth_bridge"))
-    _render_wealth_bridge_fragment(nw_sources_df, shown_months)
+    st.write("")
+    with st.container(border=True):
+        st.subheader(i18n.t("dash.sec.wealth_bridge"))
+        _render_wealth_bridge_fragment(nw_sources_df, shown_months)
 
 
 # ==============================================================================
@@ -1025,12 +1073,12 @@ with tab_future:
             with det_c1:
                 st.markdown("**📈 Upcoming Vesting Schedule (After-Tax EUR)**")
                 if not vest_df.empty:
-                    st.vega_lite_chart(
+                    ui.render_vega_chart(
                         vest_df,
                         {
                             "height": 260,
                             "view": {"stroke": "transparent"},
-                            "mark": {"type": "bar", "color": "#12b5cb", "cornerRadiusEnd": 3},
+                            "mark": {"type": "bar", "color": "#16B882", "cornerRadiusEnd": 3},
                             "encoding": {
                                 "x": {"field": "month", "type": "nominal", "title": None, "axis": {"labelAngle": -45}},
                                 "y": {"field": "incremental_after_tax_eur", "type": "quantitative", "title": "Monthly Vested Value (€)"},

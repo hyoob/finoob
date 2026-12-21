@@ -5,8 +5,9 @@
 __pycache__/
 *.pyc
 
-# Streamlit cache
-.streamlit/
+# Streamlit secrets & local files (keep theme config.toml tracked)
+.streamlit/*
+!.streamlit/config.toml
 
 # Google Cloud credentials
 finoob-3e6282c0d80c.json
