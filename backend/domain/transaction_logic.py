@@ -63,7 +63,7 @@ def get_new_transactions(latest_bq_tx, df, recent_bq_txs=None):
     if mask.any():
         marker_index = df[mask].index.max()  # last matching row
 
-        # If the source has no per-row running balance (e.g. bank_c API) and multiple
+        # If the source has no per-row running balance (e.g. some bank APIs) and multiple
         # transactions occurred on the same day in a different order than the prior CSV import,
         # advance marker_index past any immediately following same-day rows already in BigQuery.
         if "balance" not in df.columns and recent_bq_txs:

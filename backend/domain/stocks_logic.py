@@ -1,9 +1,10 @@
 import pandas as pd
+import config
 from backend.domain.assets_logic import _compute_xirr
 
 
-cgt_RATE_PCT = 33.0
-cgt_ANNUAL_EXEMPTION_EUR = 0.0
+DEFAULT_CGT_RATE_PCT = config.CGT_RATE_PCT
+DEFAULT_CGT_ANNUAL_EXEMPTION_EUR = config.CGT_ANNUAL_EXEMPTION_EUR
 
 
 def calculate_stock_metrics(df):
@@ -62,8 +63,8 @@ def calculate_stock_metrics(df):
         next_day_grants = sorted(set(str(g) for g in next_day_rows["Grant"].dropna().tolist()))
         days_to_vest = int((next_vest_date - today).days)
 
-        gsu_label = f"{next_day_gsus:.1f}" if abs(next_day_gsus - round(next_day_gsus)) >= 0.05 else f"{int(round(next_day_gsus))}"
-        next_vest_msg = f"{gsu_label} GSUs in {days_to_vest}d"
+        unit_label = f"{next_day_gsus:.1f}" if abs(next_day_gsus - round(next_day_gsus)) >= 0.05 else f"{int(round(next_day_gsus))}"
+        next_vest_msg = f"{unit_label} units in {days_to_vest}d"
         grants_str = ", ".join(next_day_grants)
         next_vest_help = f"On {next_vest_date.strftime('%b %d, %Y')} ({len(next_day_grants)} grant{'s' if len(next_day_grants) != 1 else ''}: {grants_str})"
     else:
@@ -109,7 +110,7 @@ def build_stock_analytics(
 ) -> dict:
     """
     Builds comprehensive equity analytics from native broker tables + materialized `assets.stocks`:
-      - Cost basis, unrealized gain, XIRR, effective vest tax rate, and Irish after-CGT liquidation value
+      - Cost basis, unrealized gain, XIRR, effective vest tax rate, and after-CGT liquidation value
       - Remaining FIFO tax lots (`held_lots_df`) after deducting logged sales
       - Monthly Mark-to-Market vs. Cost Basis attribution (`monthly_attribution_df`)
       - Upcoming vesting runway by Grant (`upcoming_runway_df`)
@@ -242,9 +243,9 @@ def build_stock_analytics(
     unrealized_gain_eur = round(current_vested_val - cost_basis_eur, 2) if cost_basis_eur > 0 else 0.0
     unrealized_gain_pct = round((unrealized_gain_eur / cost_basis_eur) * 100.0, 1) if cost_basis_eur > 0 else 0.0
 
-    # Estimated cgt on full liquidation (33% above €0 annual exemption)
-    est_taxable_gain = max(0.0, unrealized_gain_eur - cgt_ANNUAL_EXEMPTION_EUR)
-    est_cgt_eur = round(est_taxable_gain * (cgt_RATE_PCT / 100.0), 2)
+    # Estimated CGT on full liquidation using configured CGT rate and annual exemption
+    est_taxable_gain = max(0.0, unrealized_gain_eur - config.CGT_ANNUAL_EXEMPTION_EUR)
+    est_cgt_eur = round(est_taxable_gain * (config.CGT_RATE_PCT / 100.0), 2)
     after_cgt_value_eur = round(current_vested_val - est_cgt_eur, 2)
 
     # XIRR on held lots
@@ -274,7 +275,7 @@ def build_stock_analytics(
         total_taxable_vested_eur = 0.0
         total_tax_withheld_eur = 0.0
         eff_deposit_ratio = 0.50
-        eff_tax_rate_pct = 52.1
+        eff_tax_rate_pct = 50.0
 
     # 3. Monthly Portfolio Value vs. Cost Basis Attribution
     monthly_attribution_df = pd.DataFrame()
@@ -494,14 +495,18 @@ def simulate_fifo_sale(
     held_lots_df: pd.DataFrame,
     shares_to_sell: float,
     sell_price_eur: float,
-    cgt_rate_pct: float = cgt_RATE_PCT,
-    annual_exemption_eur: float = cgt_ANNUAL_EXEMPTION_EUR,
+    cgt_rate_pct: float | None = None,
+    annual_exemption_eur: float | None = None,
 ) -> dict:
     """
-    Simulates selling `shares_to_sell` under tax_authority's strict FIFO (First-In, First-Out)
+    Simulates selling `shares_to_sell` under strict FIFO (First-In, First-Out)
     lot order, returning exact cost basis, taxable gain, CGT liability, net EUR cash-in-hand,
     and the itemized list of lots consumed.
     """
+    if cgt_rate_pct is None:
+        cgt_rate_pct = config.CGT_RATE_PCT
+    if annual_exemption_eur is None:
+        annual_exemption_eur = config.CGT_ANNUAL_EXEMPTION_EUR
     empty = {
         "shares_sold": 0.0,
         "gross_proceeds_eur": 0.0,
@@ -587,7 +592,7 @@ def simulate_price_fx_scenario(kpis: dict, sim_goog_usd: float, sim_usd_eur: flo
     sim_vested = round(net_sh * sim_eur, 2)
     sim_unvested = round(unv_gsus * dep_ratio * sim_eur, 2)
     sim_gain = round(sim_vested - cost_basis, 2) if cost_basis > 0 else 0.0
-    sim_cgt = round(max(0.0, sim_gain - cgt_ANNUAL_EXEMPTION_EUR) * (cgt_RATE_PCT / 100.0), 2)
+    sim_cgt = round(max(0.0, sim_gain - config.CGT_ANNUAL_EXEMPTION_EUR) * (config.CGT_RATE_PCT / 100.0), 2)
     sim_after_cgt = round(sim_vested - sim_cgt, 2)
 
     cur_vested = float(kpis.get("current_vested_val", 0.0) or 0.0)

@@ -1192,7 +1192,7 @@ def build_upcoming_vesting_schedule(stocks_df):
     current_cum_eur = float(past["Total_Vested_after_tax"].max()) if not past.empty else 0.0
     final_cum_eur = float(work["Total_Vested_after_tax"].max()) if not work.empty else current_cum_eur
 
-    # Estimate net EUR per GSU from cumulative after-tax value / Total_Vested_GSUs
+    # Estimate net EUR per unit from cumulative after-tax value / Total_Vested_GSUs
     latest_row = work.iloc[-1]
     total_gsus_all = float(latest_row.get("Total_Vested_GSUs", 1) or 1)
     net_eur_per_gsu = (final_cum_eur / total_gsus_all) if total_gsus_all > 0 else 0.0

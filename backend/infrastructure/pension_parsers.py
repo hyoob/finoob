@@ -1,5 +1,5 @@
 """
-Parser for pension portal transaction history exports (e.g. pension_provider portal).
+Parser for pension portal transaction history exports.
 
 Supports CSV and Excel (.xlsx/.xls) exports directly, automatically skipping
 leading report banners and trailing summary/footnote rows, normalizing column
@@ -103,7 +103,7 @@ def _parse_date(val: Any):
     s = str(val).strip()
     if not s or s.lower() in ("nan", "none", "-"):
         return None
-    # Prefer ISO YYYY-MM-DD when unambiguous, otherwise dayfirst (Irish/EU DD/MM/YYYY)
+    # Prefer ISO YYYY-MM-DD when unambiguous, otherwise dayfirst (EU DD/MM/YYYY)
     dayfirst = not bool(re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", s))
     dt = pd.to_datetime(s, errors="coerce", dayfirst=dayfirst)
     return dt.date() if pd.notna(dt) else None

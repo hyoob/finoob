@@ -36,14 +36,14 @@ def create_account_map(raw_data):
     return id_name_map
 
 
-def _compute_open_banking_columns(row, supported_banks=("bank_b", "bank_a", "bank_c")):
+def _compute_open_banking_columns(row, supported_banks=None):
     """Computes human-readable Open Banking status and expiry countdown for an account row."""
     uid = row.get("enable_banking_uid")
     valid_until_raw = row.get("enable_banking_valid_until")
     bank = str(row.get("bank") or "").lower()
 
     if not uid or pd.isna(uid):
-        status = "⚪ Not Linked" if bank in supported_banks else "➖ Manual / CSV"
+        status = "⚪ Not Linked" if (supported_banks is None or bank in supported_banks) else "➖ Manual / CSV"
         return status, "—", None
 
     if not valid_until_raw or pd.isna(valid_until_raw):
@@ -204,7 +204,7 @@ def validate_dim_accounts_dataframe(accounts_df, valid_banks=None, protected_acc
 
     seen_ids = set()
     seen_names = set()
-    allowed_banks = {str(b).lower() for b in valid_banks} if valid_banks else {"bank_a", "bank_c", "bank_b", "bank_d"}
+    allowed_banks = {str(b).lower() for b in valid_banks} if valid_banks else None
     allowed_owners = {str(o).strip() for o in valid_owners if str(o).strip()} if valid_owners else None
 
     for idx, r in accounts_df.iterrows():

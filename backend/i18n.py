@@ -146,8 +146,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "fr": "Nom affiché dans Finoob",
     },
     "ob.display_name_help": {
-        "en": "Friendly label you'll see in your dashboard and account list (e.g. 'bank_b Checking' or 'bank_c Savings').",
-        "fr": "Nom lisible affiché dans votre tableau de bord et la liste des comptes (ex. « bank_b Compte courant » ou « Livret A »).",
+        "en": "Friendly label you'll see in your dashboard and account list (e.g. 'Main Checking' or 'Savings').",
+        "fr": "Nom lisible affiché dans votre tableau de bord et la liste des comptes (ex. « Compte courant » ou « Livret A »).",
     },
     "ob.owner_label": {"en": "Account Owner (Household split)", "fr": "Titulaire (Répartition du foyer)"},
     "ob.owner_help": {

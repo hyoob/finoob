@@ -129,7 +129,7 @@ def _render_mortgage_sandbox_fragment(forward_defaults: dict, future_events_df: 
             value=10.0,
             step=1.0,
             format="%.1f",
-            help="Max annual penalty-free overpayment allowed during a fixed term (typically 10% of remaining balance in Ireland). Set 0 to disable.",
+            help="Max annual penalty-free overpayment allowed during a fixed term (e.g. 10% of remaining balance). Set 0 to disable.",
             key="sim_ann_cap_pct",
         )
     with r2c4:

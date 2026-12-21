@@ -16,11 +16,13 @@ from backend.domain import transaction_logic
 
 API_BASE_URL = "https://api.enablebanking.com"
 
-ASPSP_REGISTRY = {
-    "bank_a": {"name": "bank_a", "country": "IE"},
-    "bank_c": {"name": "bank_c", "country": "IE"},
-    "bank_b": {"name": "bank_b de region", "country": "FR"},
-}
+
+def get_aspsp_registry() -> dict[str, dict[str, str]]:
+    """Returns optional bank-key presets configured privately in secrets.toml."""
+    return config.get_enable_banking_presets()
+
+
+ASPSP_REGISTRY: dict[str, dict[str, str]] = {}
 
 EU_COUNTRY_OPTIONS = [
     ("FR", "🇫🇷 France"),
@@ -182,16 +184,16 @@ def get_redirect_url():
 
 def start_authorization(bank_key=None, valid_days=179, aspsp_name=None, country_code=None):
     """
-    Initiates an AIS authorization flow for either a legacy registry key ('bank_a', 'bank_c', 'bank_b')
+    Initiates an AIS authorization flow for either a configured preset key
     or any dynamic EU institution specified by (`aspsp_name`, `country_code`).
     Returns dict with {'url': ..., 'authorization_id': ...}.
     """
     if aspsp_name and country_code:
         aspsp = {"name": str(aspsp_name).strip(), "country": str(country_code).strip().upper()}
     else:
-        aspsp = ASPSP_REGISTRY.get(bank_key)
+        aspsp = get_aspsp_registry().get(str(bank_key or "").strip().lower())
         if not aspsp:
-            raise ValueError(f"Bank '{bank_key}' is not supported by Enable Banking integration.")
+            raise ValueError(f"Bank '{bank_key}' is not configured in Enable Banking presets.")
 
     redirect_url = get_redirect_url()
     valid_until = (datetime.now(timezone.utc) + timedelta(days=valid_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -257,7 +259,7 @@ def fetch_raw_transactions(account_uid, date_from=None, date_to=None):
         try:
             resp = _api_request("GET", f"/accounts/{account_uid}/transactions", params=params)
         except RuntimeError as e:
-            # PSD2 banks (like bank_a) reject date_from > 90 days ago with HTTP 400 ASPSP_ERROR
+            # Some PSD2 banks reject date_from > 90 days ago with HTTP 400 ASPSP_ERROR
             # once the initial 5-minute SCA window has closed.
             fallback_date_from = (datetime.now(timezone.utc).date() - timedelta(days=89)).strftime("%Y-%m-%d")
             if (
@@ -401,8 +403,8 @@ def normalize_transactions(raw_transactions, bank=None):
         if status and status != "BOOK":
             continue
 
-        # bank_a statements use value_date (settlement date); bank_c/bank_b use booking_date
-        if bank == "bank_a":
+        # Some banks' statements use value_date (settlement date); others use booking_date
+        if str(bank or "").strip().lower() in config.get_value_date_banks():
             date_str = (
                 tx.get("value_date")
                 or tx.get("booking_date")

@@ -643,14 +643,14 @@ def render_stock_metrics(metrics):
     m3.metric(
         "After-CGT Value (Est.)",
         f"€{after_cgt:,.0f}",
-        delta=f"33% CGT: -€{est_cgt:,.0f}" if est_cgt > 0 else "No CGT due",
+        delta=f"{config.CGT_RATE_PCT:g}% CGT: -€{est_cgt:,.0f}" if est_cgt > 0 else "No CGT due",
         delta_color="off",
-        help="Estimated net EUR cash if all vested shares were sold today under Ireland's 33% CGT rate (after €0 annual exemption).",
+        help=f"Estimated net EUR cash if all vested shares were sold today ({config.CGT_RATE_PCT:g}% CGT rate after €{config.CGT_ANNUAL_EXEMPTION_EUR:,.0f} annual exemption).",
     )
 
     next_msg = metrics.get("next_vest_msg", "N/A")
     unv_help = (
-        f"Remaining: {unvested_gsus:,.1f} unvested GSUs (est. €{future_val:,.0f} after-tax; total potential: €{cur_val + future_val:,.0f}). "
+        f"Remaining: {unvested_gsus:,.1f} unvested units (est. €{future_val:,.0f} after-tax; total potential: €{cur_val + future_val:,.0f}). "
         f"Next vest: {metrics.get('next_vest_help') or next_msg}."
     )
     m4.metric(
@@ -864,7 +864,7 @@ def render_stock_attribution_chart(monthly_attribution_df: pd.DataFrame):
 def render_stock_runway_by_grant_chart(upcoming_runway_df: pd.DataFrame):
     """Renders a stacked quarterly bar chart of future scheduled after-tax vests color-coded by Grant ID."""
     if upcoming_runway_df is None or upcoming_runway_df.empty:
-        st.info("No upcoming unvested GSUs scheduled.")
+        st.info("No upcoming unvested units scheduled.")
         return
 
     spec = {
@@ -895,7 +895,7 @@ def render_stock_runway_by_grant_chart(upcoming_runway_df: pd.DataFrame):
             "tooltip": [
                 {"field": "quarter", "type": "nominal", "title": "Quarter"},
                 {"field": "grant_id", "type": "nominal", "title": "Grant"},
-                {"field": "gsus", "type": "quantitative", "title": "GSUs Vesting", "format": ",.2f"},
+                {"field": "gsus", "type": "quantitative", "title": "Units Vesting", "format": ",.2f"},
                 {"field": "est_after_tax_eur", "type": "quantitative", "title": "Est. After-Tax (€)", "format": ",.0f"},
             ],
         },
@@ -951,7 +951,7 @@ def render_stock_grants_and_annual_tables(grants_df: pd.DataFrame, annual_df: pd
                     "status": st.column_config.TextColumn("Status", width="small"),
                     "vested_pct": st.column_config.ProgressColumn("Vested", format="%.0f%%", min_value=0.0, max_value=100.0, width="small"),
                     "net_shares_held": st.column_config.NumberColumn("Held Shares", format="%.2f", width="small"),
-                    "unvested_gsus": st.column_config.NumberColumn("Unvested GSUs", format="%.1f", width="small"),
+                    "unvested_gsus": st.column_config.NumberColumn("Unvested Units", format="%.1f", width="small"),
                     "avg_vest_price_eur": st.column_config.NumberColumn("Avg Cost (€)", format="€%.2f", width="small"),
                     "current_value_eur": st.column_config.NumberColumn("Vested Value", format="euro", step=1, width="small"),
                     "unrealized_gain_eur": st.column_config.NumberColumn("Unrealized Gain", format="%+.0f €", width="small"),
@@ -988,7 +988,7 @@ def render_stock_grants_and_annual_tables(grants_df: pd.DataFrame, annual_df: pd
                 column_config={
                     "year": st.column_config.TextColumn("Year", width="small"),
                     "status": st.column_config.TextColumn("Status", width="small"),
-                    "gsus": st.column_config.NumberColumn("Total GSUs", width="small"),
+                    "gsus": st.column_config.NumberColumn("Total Units", width="small"),
                     "gross_vested_eur": st.column_config.NumberColumn("Gross Vested", width="small"),
                     "tax_withheld_eur": st.column_config.NumberColumn("Tax Withheld", width="small"),
                     "eff_tax_pct": st.column_config.NumberColumn("Eff. Tax %", width="small"),
@@ -1027,7 +1027,7 @@ def render_stock_grants_and_annual_tables(grants_df: pd.DataFrame, annual_df: pd
                 use_container_width=True,
                 hide_index=True,
                 column_config={
-                    "GSUs": st.column_config.NumberColumn("GSUs", format="%.3f"),
+                    "GSUs": st.column_config.NumberColumn("Units", format="%.3f"),
                     "Net_Shares": st.column_config.NumberColumn("Net Shares", format="%.3f"),
                     "Total_Net_Shares": st.column_config.NumberColumn("Cum. Net Shares", format="%.3f"),
                     "Total_Vested_after_tax": st.column_config.NumberColumn("Cum. Net Value (€)", format="€%,.0f"),
@@ -1432,7 +1432,7 @@ def get_accounts_editor_config(owner_options=None):
     return {
         "account_id": st.column_config.TextColumn(
             "Canonical ID (account_id)",
-            help="Immutable ID linking to transactions.account_id (e.g. acc_01, acc_11, bank_c_joint). Do not change for existing accounts.",
+            help="Immutable ID linking to transactions.account_id (e.g. acc_01, acc_11, acc_joint). Do not change for existing accounts.",
             required=True,
             width="small",
         ),
@@ -1444,7 +1444,7 @@ def get_accounts_editor_config(owner_options=None):
         ),
         "bank": st.column_config.TextColumn(
             "Bank",
-            help="Bank name (auto-filled for Open Banking, or CSV preset such as 'bank_a', 'bank_c', 'bank_b').",
+            help="Bank name (auto-filled for Open Banking, or a configured CSV format preset).",
             required=True,
             width="medium",
         ),

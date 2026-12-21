@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 import os
 import streamlit as st
 
@@ -57,8 +58,8 @@ _gcp_sa = _safe_secret_get("gcp_service_account", {}) or {}
 _bq_cfg = _safe_secret_get("bigquery", {}) or {}
 _stocks_cfg = _safe_secret_get("stocks", {}) or {}
 _analytics_cfg = _safe_secret_get("analytics", {}) or {}
-BQ_PROJECT_ID = _gcp_sa.get("project_id", "finoob") if isinstance(_gcp_sa, dict) else "finoob"
-GCS_BACKUP_BUCKET = _bq_cfg.get("gcs_backup_bucket", "") if isinstance(_bq_cfg, dict) else ""
+BQ_PROJECT_ID = _gcp_sa.get("project_id", "finoob") if isinstance(_gcp_sa, Mapping) else "finoob"
+GCS_BACKUP_BUCKET = _bq_cfg.get("gcs_backup_bucket", "") if isinstance(_bq_cfg, Mapping) else ""
 DEV_DATASET_ID = "dev"
 
 # Production vs. Dev Sandbox Table IDs (all dev sandbox tables live in `finoob.dev.*`)
@@ -97,14 +98,58 @@ STOCKS_TABLE_ID = f"{BQ_PROJECT_ID}.assets.stocks"
 SETTINGS_TABLE_ID = f"{BQ_PROJECT_ID}.settings.dim_config"
 STOCK_TICKER = (
     os.environ.get("FINOOB_STOCK_TICKER")
-    or (_stocks_cfg.get("ticker") if isinstance(_stocks_cfg, dict) else None)
+    or (_stocks_cfg.get("ticker") if isinstance(_stocks_cfg, Mapping) else None)
     or "STOCK"
 ).strip().upper()
+CGT_RATE_PCT = float(
+    os.environ.get("FINOOB_CGT_RATE_PCT")
+    or (_stocks_cfg.get("cgt_rate_pct") if isinstance(_stocks_cfg, Mapping) else None)
+    or 30.0
+)
+CGT_ANNUAL_EXEMPTION_EUR = float(
+    os.environ.get("FINOOB_CGT_ANNUAL_EXEMPTION_EUR")
+    or (_stocks_cfg.get("cgt_annual_exemption_eur") if isinstance(_stocks_cfg, Mapping) else None)
+    or 0.0
+)
 CAPITAL_LENDING_EXTRA_LABELS = tuple(
     str(x).strip()
-    for x in (_analytics_cfg.get("capital_expense_labels", []) if isinstance(_analytics_cfg, dict) else [])
+    for x in (_analytics_cfg.get("capital_expense_labels", []) if isinstance(_analytics_cfg, Mapping) else [])
     if str(x).strip()
 )
+
+
+def get_csv_parser_aliases() -> dict[str, str]:
+    """Returns optional private CSV bank-key -> format-key aliases from secrets.toml."""
+    cfg = _safe_secret_get("csv_parsers", {}) or {}
+    aliases = cfg.get("aliases", {}) if isinstance(cfg, Mapping) else {}
+    if not isinstance(aliases, Mapping):
+        return {}
+    return {str(k).strip().lower(): str(v).strip().lower() for k, v in aliases.items() if str(k).strip() and str(v).strip()}
+
+
+def get_enable_banking_presets() -> dict[str, dict[str, str]]:
+    """Returns optional private Open Banking legacy bank-key presets from secrets.toml."""
+    eb = _safe_secret_get("enable_banking", {}) or {}
+    presets = eb.get("bank_presets", {}) if isinstance(eb, Mapping) else {}
+    if not isinstance(presets, Mapping):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for k, v in presets.items():
+        if isinstance(v, Mapping) and v.get("name") and v.get("country"):
+            out[str(k).strip().lower()] = {
+                "name": str(v["name"]).strip(),
+                "country": str(v["country"]).strip().upper(),
+            }
+    return out
+
+
+def get_value_date_banks() -> tuple[str, ...]:
+    """Returns optional lowercase bank keys whose statements should prefer value_date over booking_date."""
+    eb = _safe_secret_get("enable_banking", {}) or {}
+    raw = eb.get("value_date_banks", []) if isinstance(eb, Mapping) else []
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(str(x).strip().lower() for x in raw if str(x).strip())
 
 
 def get_active_env() -> str:

@@ -962,15 +962,15 @@ with tab_future:
         if _show_gsu_block and _show_mort_block:
             f_kpi1, f_kpi2, f_kpi3, f_kpi4 = st.columns(4)
             f_kpi1.metric(
-                "Next 12M Scheduled GSU Vests",
+                "Next 12M Scheduled Vests",
                 f"€{vest_meta.get('next_12m_eur', 0):,.0f}",
                 delta="After-tax est.",
                 delta_color="off",
             )
             f_kpi2.metric(
-                "Total Remaining Unvested GSUs",
+                "Total Remaining Unvested",
                 f"€{vest_meta.get('total_unvested_eur', 0):,.0f}",
-                delta=f"{vest_meta.get('total_unvested_gsus', 0)} GSUs scheduled",
+                delta=f"{vest_meta.get('total_unvested_gsus', 0)} units scheduled",
                 delta_color="off",
             )
             f_kpi3.metric(
@@ -1085,7 +1085,7 @@ with tab_future:
         help=(
             "Projects your future net worth from your current balances and customizable monthly savings assumptions."
             if config.is_family_mode()
-            else "Combines your current balances, scheduled future GSU vests, and scheduled mortgage principal paydown with customizable savings and market growth assumptions."
+            else "Combines your current balances, scheduled future equity vests, and scheduled mortgage principal paydown with customizable savings and market growth assumptions."
         ),
     )
     _render_projection_simulator_fragment(

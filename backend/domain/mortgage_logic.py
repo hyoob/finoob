@@ -410,7 +410,7 @@ def build_official_mortgage_analytics(
     Computes rich mortgage analytics for Tab 1 (Official Mortgage):
       - Headline KPIs + current payment Principal/Interest split + daily interest burn
       - Comparison vs. Original Contract Baseline (years & interest already saved by overpayments)
-      - Equity & ltv tier milestones (60% LTV, 50% LTV, Principal > Interest crossover, Mortgage-Free)
+      - Equity & LTV tier milestones (60% LTV, 50% LTV, Principal > Interest crossover, Mortgage-Free)
       - Combined Official vs. Original Baseline monthly curve (`comparison_df`)
       - Annual Amortization Scorecard (`annual_df`)
       - Forward-looking defaults for Tab 2 What-If Simulator (`forward_defaults`, `future_events_df`)
@@ -536,7 +536,7 @@ def build_official_mortgage_analytics(
     crossover_month = cross_rows.iloc[0]["month_str"] if not cross_rows.empty else "—"
     crossover_bal = round(float(cross_rows.iloc[0]["balance_abs"]), 0) if not cross_rows.empty else 0.0
 
-    # 3. Equity & ltv Milestone Tracker
+    # 3. Equity & LTV Milestone Tracker
     milestones = []
     if prop_val > 0:
         for tier_pct, desc in [

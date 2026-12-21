@@ -137,7 +137,7 @@ def save_dim_accounts(edited_df, accounts_table_id=None):
         aid for aid, info in current_accs.items()
         if info.get("bq_balance") is not None and pd.notna(info.get("bq_balance"))
     ]
-    valid_banks = list(parsers.PARSER_REGISTRY.keys())
+    valid_banks = list(parsers.get_parser_registry().keys())
     valid_owners = get_owner_options()
 
     ok_val, err_val = account_logic.validate_dim_accounts_dataframe(

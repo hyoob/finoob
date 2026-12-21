@@ -1,5 +1,5 @@
 """
-Parsers for broker equity (GSU/RSU) statement exports:
+Parsers for broker equity (RSU) statement exports:
   1. Realized Stock Statement (vesting releases with Purno / Shares Deposited)
   2. Unvested Vesting Schedule (future scheduled vests by Grant Number)
 
@@ -13,7 +13,6 @@ import io
 import re
 from typing import Any
 
-import openpyxl
 import pandas as pd
 
 
@@ -42,6 +41,8 @@ def _read_raw_tables_from_upload(file_bytes: bytes, filename: str = "") -> list[
     is_excel = fname.endswith((".xlsx", ".xls")) or file_bytes[:2] == b"PK"
 
     if is_excel:
+        import openpyxl
+
         wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
         tables = []
         for sheet_name in wb.sheetnames:
@@ -68,12 +69,16 @@ def _read_raw_tables_from_upload(file_bytes: bytes, filename: str = "") -> list[
     return [(filename or "CSV", rows)]
 
 
-def _find_header_row(rows: list[list[Any]], required_tokens: set[str], max_scan: int = 15) -> int | None:
+_VESTED_UNITS_COL_RE = re.compile(r"^(?:[a-z]{3}s|units|shares)\s+vested$")
+
+
+def _find_header_row(rows: list[list[Any]], required_tokens: set[str], max_scan: int = 15, require_vested_col: bool = False) -> int | None:
     """Finds the 0-based index of the header row containing all `required_tokens` (case-insensitive)."""
     for idx, row in enumerate(rows[:max_scan]):
         norm_cells = {str(c).strip().lower() for c in row if c is not None and str(c).strip()}
         if required_tokens.issubset(norm_cells):
-            return idx
+            if not require_vested_col or any(_VESTED_UNITS_COL_RE.match(c) for c in norm_cells):
+                return idx
     return None
 
 
@@ -82,22 +87,25 @@ def parse_broker_vest_statement_rows(rows: list[list[Any]]) -> pd.DataFrame:
     Parses rows from a broker equity realized release statement into
     a normalized DataFrame matching `assets.stock_vests`.
     """
-    required = {"purno", "vesting date", "gsus vested", "shares deposited", "award number"}
-    hdr_idx = _find_header_row(rows, required)
+    required = {"purno", "vesting date", "shares deposited", "award number"}
+    hdr_idx = _find_header_row(rows, required, require_vested_col=True)
     if hdr_idx is None:
         raise ValueError(
             "Could not find broker Stock Statement headers "
-            "(expected: Purno, Vesting Date, GSUs Vested, Shares Deposited, Award Number)."
+            "(expected: Purno, Vesting Date, Units/Shares Vested, Shares Deposited, Award Number)."
         )
 
     raw_headers = rows[hdr_idx]
     col_map: dict[str, int] = {}
+    vested_units_col: str | None = None
     for i, h in enumerate(raw_headers):
         if h is None:
             continue
         key = str(h).strip().lower()
         if key and key not in col_map:
             col_map[key] = i
+            if vested_units_col is None and _VESTED_UNITS_COL_RE.match(key):
+                vested_units_col = key
 
     def _get(row: list[Any], col_name: str) -> Any:
         idx = col_map.get(col_name)
@@ -123,7 +131,7 @@ def parse_broker_vest_statement_rows(rows: list[list[Any]]) -> pd.DataFrame:
 
         award_date = pd.to_datetime(_get(row, "award date"), errors="coerce")
         grant_id = str(_get(row, "award number") or "").strip()
-        gsus_vested = _clean_currency_value(_get(row, "gsus vested"))
+        gsus_vested = _clean_currency_value(_get(row, vested_units_col)) if vested_units_col else None
         shares_deposited = _clean_currency_value(_get(row, "shares deposited"))
 
         if not grant_id or gsus_vested is None or shares_deposited is None:
@@ -162,7 +170,7 @@ def parse_broker_vest_statement_rows(rows: list[list[Any]]) -> pd.DataFrame:
         )
 
     if not records:
-        raise ValueError("No valid GSU vesting rows found in the Stock Statement.")
+        raise ValueError("No valid vesting rows found in the Stock Statement.")
 
     df = pd.DataFrame(records)
     df = df.drop_duplicates(subset=["purno"], keep="first").sort_values(
@@ -238,7 +246,7 @@ def parse_unvested_schedule_rows(rows: list[list[Any]]) -> pd.DataFrame:
         )
 
     if not records:
-        raise ValueError("No valid unvested GSU rows found in the Unvested Schedule export.")
+        raise ValueError("No valid unvested rows found in the Unvested Schedule export.")
 
     df = pd.DataFrame(records)
     # Aggregate cleanly if a single grant somehow had duplicate lines for the same vest_date
@@ -260,7 +268,7 @@ def parse_unvested_schedule_rows(rows: list[list[Any]]) -> pd.DataFrame:
 
 def detect_and_parse_stock_upload(file_bytes: bytes, filename: str = "") -> dict[str, Any]:
     """
-    Auto-detects and parses broker broker exports from an uploaded CSV or Excel file.
+    Auto-detects and parses broker equity exports from an uploaded CSV or Excel file.
     Supports single-sheet CSV/XLSX files OR multi-sheet Excel workbooks containing both tabs.
 
     Returns:
@@ -281,11 +289,11 @@ def detect_and_parse_stock_upload(file_bytes: bytes, filename: str = "") -> dict
         "errors": [],
     }
 
-    vest_tokens = {"purno", "vesting date", "gsus vested", "shares deposited", "award number"}
+    vest_tokens = {"purno", "vesting date", "shares deposited", "award number"}
     unvested_tokens = {"employee grant number", "vesting date", "total quantity"}
 
     for sheet_name, rows in tables:
-        if result["vests_df"] is None and _find_header_row(rows, vest_tokens) is not None:
+        if result["vests_df"] is None and _find_header_row(rows, vest_tokens, require_vested_col=True) is not None:
             try:
                 result["vests_df"] = parse_broker_vest_statement_rows(rows)
                 result["vests_sheet"] = sheet_name
@@ -303,7 +311,7 @@ def detect_and_parse_stock_upload(file_bytes: bytes, filename: str = "") -> dict
 
     if result["vests_df"] is None and result["unvested_df"] is None and not result["errors"]:
         result["errors"].append(
-            "Could not recognize broker Stock Statement or Unvested Schedule columns in the uploaded file."
+            "Could not recognize Stock Statement or Unvested Schedule columns in the uploaded file."
         )
 
     return result

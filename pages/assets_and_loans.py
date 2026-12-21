@@ -27,9 +27,9 @@ def _render_stock_simulator_fragment(
     stock_info: dict | None = None,
     price_meta: dict | None = None,
 ):
-    """Isolated fragment for interactive fifo CGT Sale & Price/FX Stress-Test calculators."""
+    """Isolated fragment for interactive FIFO CGT Sale & Price/FX Stress-Test calculators."""
     sim_tab_fifo, sim_tab_stress = st.tabs([
-        "🧮 fifo Sale & CGT Calculator",
+        "🧮 FIFO Sale & CGT Calculator",
         "🎯 Price & USD/EUR Stress-Test",
     ])
 
@@ -67,16 +67,17 @@ def _render_stock_simulator_fragment(
                     "CGT Rate (%)",
                     min_value=0.0,
                     max_value=60.0,
-                    value=33.0,
+                    value=float(config.CGT_RATE_PCT),
                     step=1.0,
                     key="stock_fifo_cgt_rate",
                 )
             with fc4:
                 st.write("")
+                _exemp_amt = float(config.CGT_ANNUAL_EXEMPTION_EUR)
                 use_exemption = st.toggle(
-                    "Apply €0 Exemption",
-                    value=True,
-                    help="Irish annual personal CGT exemption (€0/yr).",
+                    f"Apply €{_exemp_amt:,.0f} Exemption" if _exemp_amt > 0 else "Apply Annual Exemption",
+                    value=_exemp_amt > 0,
+                    help="Annual personal CGT exemption configured in settings/secrets.",
                     key="stock_fifo_exemption_toggle",
                 )
 
@@ -85,7 +86,7 @@ def _render_stock_simulator_fragment(
                 shares_to_sell=shares_to_sell,
                 sell_price_eur=sell_price,
                 cgt_rate_pct=cgt_rate,
-                annual_exemption_eur=0.0 if use_exemption else 0.0,
+                annual_exemption_eur=_exemp_amt if use_exemption else 0.0,
             )
 
             sm1, sm2, sm3, sm4 = st.columns(4)
@@ -113,7 +114,7 @@ def _render_stock_simulator_fragment(
                 f"€{res['fifo_cost_basis_eur']:,.0f}",
                 delta=f"Avg €{res['avg_fifo_cost_eur']:,.2f}/sh",
                 delta_color="off",
-                help="tax_authority requires First-In, First-Out (oldest lots sold first).",
+                help="First-In, First-Out lot ordering (oldest lots sold first).",
             )
 
             consumed_df = res.get("lots_consumed_df")
@@ -553,7 +554,7 @@ if tab_stocks is not None:
             st.error(f"Error fetching stock data: {e}")
 
         if stocks_df is not None and stocks_df.empty:
-            st.info("No stock data available. Upload your broker broker exports below to get started.")
+            st.info("No stock data available. Upload your broker equity exports below to get started.")
         elif stocks_df is not None:
             with st.spinner(f"Fetching live price for {config.STOCK_TICKER}..."):
                 stock_info = market_data_service.get_stock_price(config.STOCK_TICKER)
@@ -577,7 +578,7 @@ if tab_stocks is not None:
             if stock_kpis.get("auto_vested_count", 0) > 0:
                 st.info(
                     f"ℹ️ **{stock_kpis['auto_vested_count']} vest(s)** have auto-promoted from your unvested schedule "
-                    f"using your historical net deposit ratio. Drop in a fresh broker Stock Statement below anytime to reconcile exact deposited shares."
+                    f"using your historical net deposit ratio. Drop in a fresh Stock Statement below anytime to reconcile exact deposited shares."
                 )
 
             st.divider()
@@ -610,8 +611,8 @@ if tab_stocks is not None:
 
             st.divider()
             st.markdown(
-                "#### 🔮 Sale (fifo CGT) & Price/FX Simulator",
-                help=f"Simulate selling shares under tax_authority FIFO CGT rules (33% rate, €0 exemption) or stress-test {config.STOCK_TICKER} price & USD/EUR FX changes.",
+                "#### 🔮 Sale (FIFO CGT) & Price/FX Simulator",
+                help=f"Simulate selling shares under FIFO CGT rules ({config.CGT_RATE_PCT:g}% rate, €{config.CGT_ANNUAL_EXEMPTION_EUR:,.0f} exemption) or stress-test {config.STOCK_TICKER} price & USD/EUR FX changes.",
             )
             _render_stock_simulator_fragment(
                 stock_kpis=stock_kpis,
@@ -621,10 +622,10 @@ if tab_stocks is not None:
             )
 
         st.divider()
-        with st.expander("📥 Import Broker Exports (broker CSV / Excel)", expanded=False):
+        with st.expander("📥 Import Broker Exports (CSV / Excel)", expanded=False):
             st.caption(
                 "Upload your **Stock Statement** (realized vests, deduplicated by `Purno`) and/or "
-                "**Restricted Shares Vesting** (unvested schedule) CSV/XLSX exports from broker at Work. "
+                "**Restricted Shares Vesting** (unvested schedule) CSV/XLSX exports from your equity broker. "
                 "You can upload one or both files at once (or a single workbook containing both sheets)."
             )
             uploaded_files = st.file_uploader(
@@ -674,7 +675,7 @@ if tab_stocks is not None:
                     st.success(
                         f"✅ Detected **Unvested Schedule**: **{len(merged_unvested_df)}** rows "
                         f"({merged_unvested_df['vest_date'].min()} → {merged_unvested_df['vest_date'].max()}, "
-                        f"**{merged_unvested_df['total_gsus'].sum():,.3f}** total GSUs across "
+                        f"**{merged_unvested_df['total_gsus'].sum():,.3f}** total units across "
                         f"{merged_unvested_df['grant_id'].nunique()} grants)."
                     )
                     st.dataframe(merged_unvested_df.head(5), use_container_width=True, hide_index=True)
@@ -820,9 +821,9 @@ if tab_pension is not None:
         _render_pension_retirement_simulator_fragment(pen_kpis)
 
         st.divider()
-        with st.expander("📥 Import Pension Portal Export (pension_provider CSV / Excel)", expanded=False):
+        with st.expander("📥 Import Pension Portal Export (CSV / Excel)", expanded=False):
             pen_upload = st.file_uploader(
-                "Drop pension_provider portal transaction history export (CSV or Excel)",
+                "Drop pension portal transaction history export (CSV or Excel)",
                 type=["csv", "xlsx", "xls"],
                 key="pension_portal_uploader",
                 help="Automatically maps columns and skips duplicate rows already stored in DuckDB.",

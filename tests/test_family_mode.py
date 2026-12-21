@@ -1,7 +1,7 @@
 """
 Automated verification suite for Finoob Family Mode (`FINOOB_MODE=family_gdrive`).
 Run with:
-    /home/hyoob/finoob/.venv/bin/python tests/test_family_mode.py
+    .venv/bin/python tests/test_family_mode.py
 """
 
 import importlib
@@ -300,10 +300,10 @@ class TestFamilyMode(unittest.TestCase):
             # Add a custom category + a transaction tagged with a default French category
             con = duckdb.connect(db_p)
             con.execute(
-                "INSERT INTO categories.dim_categories VALUES ('Vacances region', 'Discretionary', [], CURRENT_TIMESTAMP)"
+                "INSERT INTO categories.dim_categories VALUES ('Vacances Été', 'Discretionary', [], CURRENT_TIMESTAMP)"
             )
             con.close()
-            accounts_service.create_and_link_open_banking_account("Compte", "bank_b", "uid-tr")
+            accounts_service.create_and_link_open_banking_account("Compte", "DemoBank", "uid-tr")
             acc_id = next(iter(accounts_service.get_linked_open_banking_accounts().keys()))
             tx_df = pd.DataFrame(
                 [
@@ -328,7 +328,7 @@ class TestFamilyMode(unittest.TestCase):
             cats_en = {r["category"] for r in db_client.run_query("SELECT category FROM categories.dim_categories")}
             self.assertIn("Groceries", cats_en)
             self.assertNotIn("Courses & Alimentation", cats_en)
-            self.assertIn("Vacances region", cats_en)  # Custom category untouched!
+            self.assertIn("Vacances Été", cats_en)  # Custom category untouched!
 
             tx_cats = [r["category"] for r in db_client.run_query("SELECT category FROM bank_transactions.transactions")]
             self.assertEqual(tx_cats, ["Groceries"])

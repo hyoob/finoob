@@ -2197,10 +2197,11 @@ if tab_conn is not None:
             aspsp_list = enable_banking_client.list_aspsps(selected_country)
         except Exception as _aspsp_err:
             st.warning(f"Could not fetch live bank list for {selected_country} ({_aspsp_err}); using presets.")
+            _presets = enable_banking_client.get_aspsp_registry()
             aspsp_list = [
-                v for v in enable_banking_client.ASPSP_REGISTRY.values()
+                v for v in _presets.values()
                 if v["country"] == selected_country
-            ] or list(enable_banking_client.ASPSP_REGISTRY.values())
+            ] or list(_presets.values())
 
         bank_names = [a["name"] for a in aspsp_list]
         selected_bank_name = c1.selectbox(

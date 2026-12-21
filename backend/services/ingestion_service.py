@@ -78,7 +78,7 @@ def process_transaction_upload(account_id, table_id, uploaded_file, category_dat
     bank = account_logic.get_bank_from_account(account_data, account_id)
 
     # 3. Get the strategy class from Registry
-    strategy_class = parsers.PARSER_REGISTRY.get(bank)
+    strategy_class = parsers.get_parser_registry().get(str(bank or "").strip().lower())
     
     if not strategy_class:
         raise ValueError(f"No parser configured for bank type: '{bank}'")
